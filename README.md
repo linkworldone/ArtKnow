@@ -1,30 +1,48 @@
 # ArtKnow
 
-Open art knowledge network MVP with a bilingual discovery UI and a callable JSON API.
+Open art knowledge network MVP: bilingual artwork discovery, source-backed community submissions, a timestamp-only forum, and an optional OpenCLIP image similarity service.
 
-## Run locally
+## Run the web app
 
-Requires Node.js 18+. No third-party packages are required.
+Requires Node.js 18+. No npm dependencies are required.
 
 ```sh
 npm start
 ```
 
-Open `http://localhost:3000`. Data is persisted in `data/store.json`. Configure `PORT` and `ARTKNOW_DATA_FILE` with environment variables.
+Open http://localhost:3000. Data persists under `data/`; set `PORT` and `ARTKNOW_DATA_FILE` to customize the server and store locations.
 
-## Public API
+## Run image recognition
 
-Read endpoints are public and require no API key. JSON responses are enabled for cross-origin browser clients.
+The AI path follows the product brief: image preprocessing → OpenCLIP ViT-B/32 image embeddings → Qdrant cosine search → ranked artwork candidates. It does not claim to authenticate artworks. Docker Desktop is required for this optional service.
 
-- `GET /api/health` — service health.
-- `GET /api/docs` — machine-readable endpoint list and example requests.
-- `GET /api/artworks?q=梵高&type=绘画` — search the catalog. `q` searches title, artist, and movement; `type` filters by category.
-- `GET /api/artworks/AK-000001` — artwork detail and related submissions.
-- `GET /api/contributions?status=UNDER_REVIEW` — review queue.
-- `GET /api/forum` / `POST /api/forum` — public timestamped message board; POST JSON `{ "message": "Hello ArtKnow" }`.
-- `POST /api/contributions` — submit a sourced claim. JSON: `{ "artworkId": "AK-000001", "field": "Creation date", "value": "1889", "source": "https://museum.example/item/1", "contributor": "Name" }`.
-- `POST /api/contributions/{id}/votes` — JSON `{ "choice": "support|oppose|insufficient_evidence", "voter": "Name" }`.
-- `POST /api/recognize` — returns `503 RECOGNITION_NOT_CONFIGURED` until visual search is connected.
+```sh
+docker compose up --build -d
+```
+
+Then start the Node server with the vision service address configured. PowerShell:
+
+```powershell
+$env:ARTKNOW_VISION_URL = "http://localhost:8000"
+npm start
+```
+
+First launch downloads OpenCLIP model weights. The first recognition request indexes the sample catalog; uploaded contribution images are also indexed to their selected artwork. The catalog and contributed photos are only candidates for visual search, and records retain their source/evidence fields separately.
+
+## API
+
+Public read endpoints do not require a key. All API responses are JSON and include CORS headers.
+
+- `GET /api/health`
+- `GET /api/docs` — machine-readable endpoint index.
+- `GET /api/artworks?q=梵高&type=绘画`
+- `GET /api/artworks/AK-000001`
+- `GET /api/contributions?status=UNDER_REVIEW`
+- `POST /api/contributions` — sourced claim; optional `imageData` data URL and `imageName` attach an image.
+- `POST /api/contributions/{id}/votes` — support, oppose, or insufficient evidence.
+- `GET /api/forum` and `POST /api/forum` — submit `{ "message": "Hello ArtKnow" }`; public display includes message and timestamp only.
+- `POST /api/recognition/index-catalog` — initialize sample image embeddings.
+- `POST /api/recognize` — `{ "imageData": "data:image/jpeg;base64,..." }`, returns up to five ranked candidates.
 
 Example:
 
@@ -32,15 +50,15 @@ Example:
 curl "http://localhost:3000/api/artworks?q=梵高"
 ```
 
-## Contact and language
+## Artwork image sources
 
-Use the EN/中文 button in the header to switch languages. Contact: linkworldone@outlook.com.
+Sample image URLs reference the corresponding Wikimedia Commons files for The Starry Night, Water Lilies, and Venus de Milo. Their source fields identify the associated museum record.
 
-## Images and language
+## Language and contact
 
-The sample artwork photos link to the corresponding Wikimedia Commons files. Use the EN / 中文 header control to switch languages.
+Use the EN / 中文 control in the header. Contact: linkworldone@outlook.com.
 
 ## Production notes
 
-This is a runnable MVP, not a production deployment. The file-backed store is suited to a single-process demo. A public production service needs durable database storage, authentication and authorization for writes, rate limits, moderation controls, audit retention, and backups. Votes do not certify facts. Similarity search is discovery assistance, not artwork authentication or appraisal.
+This is a runnable MVP, not a production deployment. The file-backed store suits a single-process demo. A public service needs authentication and authorization for writes, rate limits, moderation, audit retention, backups, and durable storage. Similarity candidates are not authentication or appraisal. Review image rights and source licenses before public/commercial use.
 
