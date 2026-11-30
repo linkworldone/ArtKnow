@@ -4,6 +4,10 @@
   "private": true,
   "description": "ArtKnow art knowledge network MVP",
   "scripts": {"start": "node server.js"},
+  "dependencies": {
+    "nodemailer": "^7.0.3",
+    "siwe": "^3.0.0"
+  },
   "engines": {"node": ">=18"}
 }
 
