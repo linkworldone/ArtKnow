@@ -1,6 +1,6 @@
 fastapi==0.115.12
 uvicorn[standard]==0.34.0
-open-clip-torch==2.32.0
+open-clip-torch==4.2.1
 qdrant-client==1.13.3
 pillow==11.1.0
 httpx==0.28.1
