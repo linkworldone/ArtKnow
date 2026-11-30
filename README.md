@@ -36,6 +36,7 @@ Public read endpoints do not require a key. All API responses are JSON and inclu
 - `GET /api/health`
 - `GET /api/docs` — machine-readable endpoint index.
 - `GET /api/artworks?q=梵高&type=绘画`
+- `POST /api/artworks` — add a lesser-known artwork with a required title, artist, and source, plus an optional image. New entries begin as `UNVERIFIED`.
 - `GET /api/artworks/AK-000001`
 - `GET /api/contributions?status=UNDER_REVIEW`
 - `POST /api/contributions` — sourced claim; optional `imageData` data URL and `imageName` attach an image.
@@ -43,6 +44,8 @@ Public read endpoints do not require a key. All API responses are JSON and inclu
 - `GET /api/forum` and `POST /api/forum` — submit `{ "message": "Hello ArtKnow" }`; public display includes message and timestamp only.
 - `POST /api/recognition/index-catalog` — initialize sample image embeddings.
 - `POST /api/recognize` — `{ "imageData": "data:image/jpeg;base64,..." }`, returns up to five ranked candidates.
+
+On each artwork detail page, users can suggest edits with a source. Edits are saved as separate review proposals and do not overwrite existing information.
 
 Example:
 
