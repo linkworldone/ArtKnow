@@ -1,0 +1,5 @@
+data/*.json
+data/uploads/
+__pycache__/
+.venv/
+
