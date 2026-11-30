@@ -1,36 +1,41 @@
 # ArtKnow
 
-ArtKnow is an open art knowledge network MVP. It combines artwork discovery with source-aware community contributions while keeping disputed claims and evidence traceable.
+Open art knowledge network MVP with a bilingual discovery UI and a callable JSON API.
 
 ## Run locally
 
-Requires Node.js 18 or later. No third-party packages are needed.
+Requires Node.js 18+. No third-party packages are required.
 
 ```sh
 npm start
 ```
 
-Open http://localhost:3000. The server creates `data/store.json` on the first contribution. Set `PORT` or `ARTKNOW_DATA_FILE` to customize the port or data location.
+Open `http://localhost:3000`. Data is persisted in `data/store.json`. Configure `PORT` and `ARTKNOW_DATA_FILE` with environment variables.
 
-## Included
+## Public API
 
-- Responsive Chinese-language artwork discovery, search, and category filters.
-- Artwork details with references and field-level context.
-- API-backed contribution submission. New claims are separate records and enter `UNDER_REVIEW`; they do not overwrite the artwork record.
-- Community support, oppose, and insufficient-evidence votes, with an append-only contribution history.
-- Health endpoint at `GET /api/health`.
-- Explicit `503 RECOGNITION_NOT_CONFIGURED` response until a licensed image corpus and visual embedding index are configured.
+Read endpoints are public and require no API key. JSON responses are enabled for cross-origin browser clients.
 
-## API
-
-- `GET /api/artworks?q=&type=` — list and search records.
-- `GET /api/artworks/:id` — artwork detail and related contributions.
+- `GET /api/health` — service health.
+- `GET /api/docs` — machine-readable endpoint list and example requests.
+- `GET /api/artworks?q=梵高&type=绘画` — search the catalog. `q` searches title, artist, and movement; `type` filters by category.
+- `GET /api/artworks/AK-000001` — artwork detail and related submissions.
 - `GET /api/contributions?status=UNDER_REVIEW` — review queue.
-- `POST /api/contributions` — `{ "artworkId", "field", "value", "source", "contributor" }`.
-- `POST /api/contributions/:id/votes` — `{ "choice": "support|oppose|insufficient_evidence", "voter" }`.
-- `POST /api/recognize` — currently returns an explicit not-configured response.
+- `POST /api/contributions` — submit a sourced claim. JSON: `{ "artworkId": "AK-000001", "field": "Creation date", "value": "1889", "source": "https://museum.example/item/1", "contributor": "Name" }`.
+- `POST /api/contributions/{id}/votes` — JSON `{ "choice": "support|oppose|insufficient_evidence", "voter": "Name" }`.
+- `POST /api/recognize` — returns `503 RECOGNITION_NOT_CONFIGURED` until visual search is connected.
 
-## Scope and next steps
+Example:
 
-This is a runnable MVP, not a production deployment. The file-backed store is suited to a single-process demo; production needs a database, authentication, authorization, rate limits, moderation controls, audit retention, and backups. Sample records and external image URLs need source and license review before public or commercial use. Votes record community views and never automatically certify a claim. AI similarity is discovery assistance, not artwork authentication or appraisal.
+```sh
+curl "http://localhost:3000/api/artworks?q=梵高"
+```
+
+## Contact and language
+
+Use the EN/中文 button in the header to switch languages. Contact: linkworldone@outlook.com.
+
+## Production notes
+
+This is a runnable MVP, not a production deployment. The file-backed store is suited to a single-process demo. A public production service needs durable database storage, authentication and authorization for writes, rate limits, moderation controls, audit retention, and backups. Votes do not certify facts. Similarity search is discovery assistance, not artwork authentication or appraisal.
 
