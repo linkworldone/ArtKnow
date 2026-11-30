@@ -4,13 +4,22 @@ Open art knowledge network MVP: bilingual artwork discovery, source-backed commu
 
 ## Run the web app
 
-Requires Node.js 18+. No npm dependencies are required.
+Requires Node.js 18+.
 
 ```sh
+npm install
 npm start
 ```
 
 Open http://localhost:3000. Data persists under `data/`; set `PORT` and `ARTKNOW_DATA_FILE` to customize the server and store locations.
+
+## Accounts and write access
+
+Install dependencies, copy `.env.example` to `.env`, and configure a real SMTP sender before using email registration. Email signup verifies a one-time code before accepting a password. Wallet signup uses a one-use, five-minute SIWE signature challenge and then requires password setup. Sign-in accepts the registered email or wallet address with that password.
+
+Only signed-in accounts with a password can add artwork records, submit edits/evidence, or vote. Reads and image search remain available while signed out. Each account can vote once per contribution; email addresses and wallet addresses are unique, and signup/sign-in endpoints are rate limited. This raises the cost of automated abuse but email and wallet accounts do not prove one person per account.
+
+For production, set a random `AUTH_SECRET`, `NODE_ENV=production`, `ARTKNOW_DOMAIN` to the exact public host, and valid `SMTP_*` settings. The session cookie is HttpOnly, SameSite Strict, and Secure in production. The wallet flow follows SIWE (EIP-4361) with a server-generated, one-time nonce.
 
 ## Run image recognition
 
@@ -31,7 +40,7 @@ First launch downloads OpenCLIP model weights. The first recognition request ind
 
 ## API
 
-Public read endpoints do not require a key. All API responses are JSON and include CORS headers.
+Public read endpoints do not require a key. Write endpoints for artworks, contributions, and votes require an authenticated session.
 
 - `GET /api/health`
 - `GET /api/docs` — machine-readable endpoint index.
