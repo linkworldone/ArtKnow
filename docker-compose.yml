@@ -1,18 +1,54 @@
 services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 3000
+      AUTH_SECRET: ${AUTH_SECRET:-change-me-in-production-at-least-32-bytes}
+      ARTKNOW_DOMAIN: ${ARTKNOW_DOMAIN:-localhost:3000}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      ARTKNOW_DB_FILE: /app/data/artknow.db
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      ADMIN_WALLETS: ${ADMIN_WALLETS:-}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      ARTKNOW_VISION_URL: ${ARTKNOW_VISION_URL:-}
+      ARTKNOW_VISION_TOKEN: ${ARTKNOW_VISION_TOKEN:-}
+    volumes:
+      - artknow_data:/app/data
+
   qdrant:
     image: qdrant/qdrant:v1.13.4
+    profiles: ["ai"]
+    restart: unless-stopped
     ports:
       - "127.0.0.1:6333:6333"
     volumes:
       - qdrant_data:/qdrant/storage
+
   vision:
     build: ./ai-service
+    profiles: ["ai"]
+    restart: unless-stopped
     ports:
       - "127.0.0.1:8000:8000"
     environment:
       QDRANT_URL: http://qdrant:6333
       ARTKNOW_VISION_TOKEN: ${ARTKNOW_VISION_TOKEN:-}
+    volumes:
+      - hf_cache:/root/.cache/huggingface
     depends_on:
       - qdrant
+
 volumes:
+  artknow_data:
   qdrant_data:
+  hf_cache:

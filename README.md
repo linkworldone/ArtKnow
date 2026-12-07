@@ -4,14 +4,29 @@ Open art knowledge network MVP: bilingual artwork discovery, source-backed commu
 
 ## Run the web app
 
-Requires Node.js 18+.
+Requires Node.js 22.5+ (uses built-in `node:sqlite`).
 
 ```sh
 npm install
 npm start
 ```
 
-Open http://localhost:3000. Data persists under `data/`; set `PORT` and `ARTKNOW_DATA_FILE` to customize the server and store locations.
+Open http://localhost:3000. Data persists in SQLite (`data/artknow.db` by default; customize via `PORT` and `ARTKNOW_DB_FILE`).
+
+## Deploy to a server
+
+1. Copy `.env.example` to `.env` and set `NODE_ENV=production`, a random `AUTH_SECRET`, `ARTKNOW_DOMAIN`, `TRUST_PROXY=true` (when behind Nginx/Caddy/Cloudflare), `SMTP_*`, and `ADMIN_EMAILS`.
+2. Start the web service with Docker Compose:
+
+```sh
+docker compose up --build -d
+```
+
+To also run the optional OpenCLIP + Qdrant image search service (requires ~2 GB RAM):
+
+```sh
+docker compose --profile ai up --build -d
+```
 
 ## Accounts and write access
 

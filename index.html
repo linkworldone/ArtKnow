@@ -363,6 +363,23 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
         `);
         return;
       }
+      if (mode === 'reset-password') {
+        show(`
+          <p class="eyebrow">${t('找回密码', 'RESET PASSWORD')}</p>
+          <h2>${t('通过邮箱重置密码', 'Reset password via email')}</h2>
+          <input id="resetEmail" type="email" autocomplete="email" placeholder="${t('注册邮箱地址', 'Registered email address')}">
+          <div class="auth-actions">
+            <button class="chip" onclick="sendResetCode()">${t('发送重置验证码', 'Send reset code')}</button>
+          </div>
+          <input id="resetCode" inputmode="numeric" maxlength="6" placeholder="${t('6 位验证码', '6-digit code')}" style="margin-top:10px">
+          <input id="resetNewPassword" type="password" autocomplete="new-password" placeholder="${t('新密码（至少 12 个字符）', 'New password (12+ characters)')}" style="margin-top:10px">
+          <div class="auth-actions">
+            <button class="btn" onclick="resetPassword()">${t('重置密码', 'Reset password')}</button>
+            <button class="chip" onclick="authDialog('login')">${t('返回登录', 'Back to sign in')}</button>
+          </div>
+        `);
+        return;
+      }
       show(`
         <p class="eyebrow">${t('会员登录', 'MEMBER ACCESS')}</p>
         <h2>${t('登录 ArtKnow', 'Sign in to ArtKnow')}</h2>
@@ -372,6 +389,7 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
           <button class="btn" onclick="loginAccount()">${t('登录', 'Sign in')}</button>
           <button class="chip" onclick="authDialog('email-register')">${t('邮箱验证码注册', 'Register with email code')}</button>
           <button class="chip" onclick="authDialog('wallet-register')">${t('钱包登录 / 注册', 'Wallet sign-in / register')}</button>
+          <button class="chip" onclick="authDialog('reset-password')">${t('忘记密码', 'Forgot password')}</button>
         </div>
       `);
     }
@@ -400,6 +418,36 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
           body: JSON.stringify({ email: document.querySelector('#regEmail').value }),
         });
         toast(t('如果该邮箱可注册，验证码已发送', 'If eligible, a code was sent'));
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+
+    async function sendResetCode() {
+      try {
+        await api('/api/auth/password/reset/code', {
+          method: 'POST',
+          body: JSON.stringify({ email: document.querySelector('#resetEmail').value }),
+        });
+        toast(t('如果该邮箱已注册，重置验证码已发送', 'If registered, a reset code was sent'));
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+
+    async function resetPassword() {
+      try {
+        await api('/api/auth/password/reset', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: document.querySelector('#resetEmail').value,
+            code: document.querySelector('#resetCode').value,
+            password: document.querySelector('#resetNewPassword').value,
+          }),
+        });
+        await refreshAuth();
+        hide();
+        toast(t('密码已重置并登录', 'Password reset and signed in'));
       } catch (e) {
         toast(e.message);
       }
@@ -486,6 +534,9 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
       }
     }
 
+    let worksPage = 1;
+    let worksTotal = 0;
+
     function draw() {
       const list = data.filter(
         (x) =>
@@ -495,12 +546,12 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
             .toLowerCase()
             .includes(q.toLowerCase())
       );
-      document.querySelector('#grid').innerHTML = list.length
+      const cardsHtml = list.length
         ? list
             .map(
               (x) => `
               <article class="card" onclick="detail('${escapeHtml(x.id)}')">
-                ${x.image ? `<img src="${escapeHtml(x.image)}" alt="${escapeHtml(tr(x.title))}">` : '<div style="height:250px;background:#eee;display:flex;align-items:center;justify-content:center;color:#999">No image</div>'}
+                ${x.image ? `<img src="${escapeHtml(x.image)}" alt="${escapeHtml(tr(x.title))}" onerror="this.style.display='none'">` : '<div style="height:250px;background:#eee;display:flex;align-items:center;justify-content:center;color:#999">No image</div>'}
                 <div class="body">
                   <h3>${escapeHtml(tr(x.title))}</h3>
                   <div class="meta">${escapeHtml(tr(x.artist))} · ${escapeHtml(tr(x.year))}</div>
@@ -514,15 +565,28 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
             )
             .join('')
         : `<p>${t('没有找到作品。', 'No artworks found.')}</p>`;
+      const loadMoreHtml =
+        data.length < worksTotal
+          ? `<div style="grid-column:1/-1;text-align:center;margin-top:12px"><button class="chip" onclick="loadMoreWorks()">${t('加载更多作品', 'Load more artworks')}</button></div>`
+          : '';
+      document.querySelector('#grid').innerHTML = cardsHtml + loadMoreHtml;
     }
 
-    async function loadWorks() {
+    async function loadWorks(append = false) {
       try {
-        data = (await api('/api/artworks')).items;
+        if (!append) worksPage = 1;
+        const res = await api(`/api/artworks?page=${worksPage}&limit=24`);
+        worksTotal = res.total || res.items.length;
+        data = append ? [...data, ...res.items] : res.items;
         draw();
       } catch {
         toast(t('无法连接 ArtKnow 服务端', 'Could not connect to ArtKnow server'));
       }
+    }
+
+    function loadMoreWorks() {
+      worksPage += 1;
+      loadWorks(true);
     }
 
     function search() {
@@ -550,12 +614,31 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
 
     function hide() {
       document.querySelector('#modal').classList.remove('on');
+      if (location.hash.startsWith('#artwork-')) {
+        history.replaceState(null, '', location.pathname + location.search);
+      }
     }
 
-    function detail(id) {
-      const x = data.find((a) => a.id === id);
-      if (!x) return;
+    function copyArtworkLink(id) {
+      const url = `${location.origin}${location.pathname}#artwork-${encodeURIComponent(id)}`;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(url).then(() => toast(t('链接已复制', 'Link copied')));
+      } else {
+        toast(url);
+      }
+    }
+
+    async function detail(id) {
+      let x = data.find((a) => a.id === id);
+      if (!x) {
+        try {
+          x = await api(`/api/artworks/${encodeURIComponent(id)}`);
+        } catch {
+          return;
+        }
+      }
       activeArtwork = id;
+      history.replaceState(null, '', `#artwork-${encodeURIComponent(id)}`);
       const contributions = x.contributions || [];
       const contribHtml = contributions.length
         ? contributions
@@ -572,8 +655,8 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
         : `<p class="muted">${tr('暂无补充资料。')}</p>`;
 
       show(`
-        ${x.image ? `<img class="hero-img" src="${escapeHtml(x.image)}" alt="${escapeHtml(tr(x.title))}">` : ''}
-        <p class="eyebrow">${escapeHtml(x.id)} · ${tr('候选知识记录')}</p>
+        ${x.image ? `<img class="hero-img" src="${escapeHtml(x.image)}" alt="${escapeHtml(tr(x.title))}" onerror="this.style.display='none'">` : ''}
+        <p class="eyebrow">${escapeHtml(x.id)} · ${escapeHtml(tr(x.status || 'UNVERIFIED'))}</p>
         <h2>${escapeHtml(tr(x.title))}</h2>
         <p class="muted">${escapeHtml(tr(x.artist))} · ${escapeHtml(tr(x.year))}</p>
         <div class="row"><small>${tr('艺术流派')}</small>${escapeHtml(tr(x.movement))}</div>
@@ -581,7 +664,10 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
         <div class="row"><small>${tr('参考来源')}</small>${escapeHtml(tr(x.source))}</div>
         <div class="row"><small>${tr('社区贡献与修订')}</small>${contribHtml}</div>
         <div class="note">${tr('该记录仅作知识发现参考。不同字段可能存在多种观点；社区支持不代表客观事实或真伪鉴定。')}</div>
-        <button class="btn" onclick="contribute()">${tr('＋ 补充资料与来源')}</button>
+        <div class="auth-actions">
+          <button class="btn" onclick="contribute()">${tr('＋ 补充资料与来源')}</button>
+          <button class="chip" onclick="copyArtworkLink('${escapeHtml(x.id)}')">${t('复制分享链接', 'Copy link')}</button>
+        </div>
       `);
     }
 
@@ -737,6 +823,7 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
                           <button class="chip" onclick="vote('${escapeHtml(c.id)}','support')">${t('支持', 'Support')} (${c.voteCounts?.support || 0})</button>
                           <button class="chip" onclick="vote('${escapeHtml(c.id)}','oppose')">${t('反对', 'Oppose')} (${c.voteCounts?.oppose || 0})</button>
                           <button class="chip" onclick="vote('${escapeHtml(c.id)}','insufficient_evidence')">${t('需要更多证据', 'Need more evidence')} (${c.voteCounts?.insufficient_evidence || 0})</button>
+                          ${currentUser?.isAdmin ? `<button class="chip" onclick="adminSetContribStatus('${escapeHtml(c.id)}','SOURCE_VERIFIED')">${t('通过 (Verified)', 'Verify')}</button><button class="chip" onclick="adminSetContribStatus('${escapeHtml(c.id)}','REJECTED')">${t('驳回 (Reject)', 'Reject')}</button>` : ''}
                         </div>
                       </div>
                     `;
@@ -746,6 +833,20 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
           }
           <div class="note">${t('投票人数不代表事实真实性；审核者应检查证据来源并保留不同观点。', 'Vote counts do not establish factual truth. Reviewers should check sources and preserve differing views.')}</div>
         `);
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+
+    async function adminSetContribStatus(id, status) {
+      try {
+        await api(`/api/contributions/${encodeURIComponent(id)}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        });
+        toast(t('状态已更新', 'Status updated'));
+        await loadWorks();
+        verify();
       } catch (e) {
         toast(e.message);
       }
@@ -850,20 +951,54 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
       }, 2500);
     }
 
-    async function loadForum() {
+    let forumPage = 1;
+    let forumTotal = 0;
+    let forumItems = [];
+
+    async function deleteForumMessage(id) {
       try {
-        const items = (await api('/api/forum')).items;
-        document.querySelector('#forumList').innerHTML = items.length
-          ? items
+        await api(`/api/forum/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast(t('留言已删除', 'Message deleted'));
+        loadForum(false);
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+
+    async function loadForum(append = false) {
+      try {
+        if (!append) forumPage = 1;
+        const res = await api(`/api/forum?page=${forumPage}&limit=20`);
+        forumTotal = res.total || res.items.length;
+        forumItems = append ? [...forumItems, ...res.items] : res.items;
+        const listHtml = forumItems.length
+          ? forumItems
               .map(
-                (m) =>
-                  `<article class="row"><div>${escapeHtml(m.message)}</div><small>${escapeHtml(new Date(m.createdAt).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN'))}</small></article>`
+                (m) => `
+                  <article class="row" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+                    <div>
+                      <div>${escapeHtml(m.message)}</div>
+                      <small>${escapeHtml(new Date(m.createdAt).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN'))}</small>
+                    </div>
+                    ${currentUser?.isAdmin ? `<button class="chip" onclick="deleteForumMessage('${escapeHtml(m.id)}')">${t('删除', 'Delete')}</button>` : ''}
+                  </article>
+                `
               )
               .join('')
           : `<p>${t('还没有留言。', 'No messages yet.')}</p>`;
+        const moreBtn =
+          forumItems.length < forumTotal
+            ? `<div style="margin-top:12px"><button class="chip" onclick="loadMoreForum()">${t('加载更多留言', 'Load more messages')}</button></div>`
+            : '';
+        document.querySelector('#forumList').innerHTML = listHtml + moreBtn;
       } catch {
         // Ignore transient load error
       }
+    }
+
+    function loadMoreForum() {
+      forumPage += 1;
+      loadForum(true);
     }
 
     document.addEventListener('change', (event) => {
@@ -894,9 +1029,13 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
     });
 
     applyLanguage();
-    refreshAuth();
-    loadForum();
-    loadWorks();
+    refreshAuth().then(() => {
+      loadForum();
+    });
+    loadWorks().then(() => {
+      const m = location.hash.match(/^#artwork-(.+)$/);
+      if (m) detail(decodeURIComponent(m[1]));
+    });
   </script>
 </body>
 </html>

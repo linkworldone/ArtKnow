@@ -1,16 +1,17 @@
 {
   "name": "artknow-mvp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "ArtKnow art knowledge network MVP",
+  "description": "ArtKnow art knowledge network",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --env-file-if-exists=.env server.js",
     "test": "node --test"
   },
   "dependencies": {
     "nodemailer": "^7.0.3",
     "siwe": "^3.0.0"
   },
-  "engines": {"node": ">=18"}
+  "engines": {
+    "node": ">=22.5"
+  }
 }
-

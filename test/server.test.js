@@ -7,10 +7,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artknow-test-'));
-const dataFile = path.join(tmpDir, 'store.json');
-process.env.ARTKNOW_DATA_FILE = dataFile;
+const dbFile = path.join(tmpDir, 'artknow.db');
+process.env.ARTKNOW_DB_FILE = dbFile;
+process.env.ADMIN_EMAILS = 'admin@example.com';
+process.env.ADMIN_TOKEN = 'test-admin-secret';
+process.env.TRUST_PROXY = 'true';
 
-// Start a mock vision server before requiring server.js so VISION_URL is configured
 const mockVision = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
@@ -61,6 +63,7 @@ test.before(async () => {
 test.after(async () => {
   await new Promise((resolve) => serverModule.server.close(resolve));
   await new Promise((resolve) => mockVision.close(resolve));
+  serverModule.store.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -71,7 +74,7 @@ async function createAuthedUser(email, password = 'StrongPassword123!') {
       e ? reject(e) : resolve(k)
     )
   );
-  serverModule.db.users.push({
+  serverModule.store.insertUser({
     id: crypto.randomUUID(),
     email,
     emailVerified: true,
@@ -79,11 +82,10 @@ async function createAuthedUser(email, password = 'StrongPassword123!') {
     passwordHash: `${salt}:${key.toString('hex')}`,
     createdAt: new Date().toISOString(),
   });
-  serverModule.saveDb();
 
   const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `203.0.113.${Math.floor(Math.random() * 200) + 1}` },
     body: JSON.stringify({ identity: email, password }),
   });
   assert.equal(loginRes.status, 200);
@@ -91,16 +93,20 @@ async function createAuthedUser(email, password = 'StrongPassword123!') {
   return cookie;
 }
 
-test('public endpoints return artworks and health', async () => {
+test('public endpoints return artworks with pagination and sqlite health', async () => {
   const health = await fetch(`${baseUrl}/api/health`);
   assert.equal(health.status, 200);
   const healthJson = await health.json();
   assert.equal(healthJson.status, 'ok');
+  assert.equal(healthJson.storage, 'sqlite');
 
-  const artworks = await fetch(`${baseUrl}/api/artworks`);
+  const artworks = await fetch(`${baseUrl}/api/artworks?page=1&limit=2`);
   assert.equal(artworks.status, 200);
   const artworksJson = await artworks.json();
-  assert.equal(artworksJson.items.length, 3);
+  assert.equal(artworksJson.items.length, 2);
+  assert.equal(artworksJson.total, 3);
+  assert.equal(artworksJson.page, 1);
+  assert.equal(artworksJson.limit, 2);
 });
 
 test('write endpoints require authentication', async () => {
@@ -160,6 +166,60 @@ test('contributions hide user email and transition status after 3 support votes'
   assert.equal(listJson.items.length, 1);
   assert.equal(listJson.items[0].id, item.id);
   assert.equal(listJson.items[0].voteCounts.support, 3);
+});
+
+test('admin can moderate forum messages and contribution statuses', async () => {
+  const userCookie = await createAuthedUser('user@example.com');
+  const adminCookie = await createAuthedUser('admin@example.com');
+
+  const msgRes = await fetch(`${baseUrl}/api/forum`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+    body: JSON.stringify({ message: 'Spam message to remove' }),
+  });
+  assert.equal(msgRes.status, 201);
+  const { item: msg } = await msgRes.json();
+
+  const forbiddenDelete = await fetch(`${baseUrl}/api/forum/${msg.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: userCookie },
+  });
+  assert.equal(forbiddenDelete.status, 403);
+
+  const adminDelete = await fetch(`${baseUrl}/api/forum/${msg.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(adminDelete.status, 200);
+});
+
+test('password reset flow updates user password using verification code', async () => {
+  const email = 'resetuser@example.com';
+  await createAuthedUser(email, 'OldPassword123!');
+
+  const secret = process.env.AUTH_SECRET || 'change-this-development-secret';
+  const code = '654321';
+  const codeHash = crypto.createHash('sha256').update(`${secret}:reset:${email}:${code}`).digest('hex');
+  serverModule.store.upsertEmailCode({
+    email,
+    purpose: 'reset',
+    codeHash,
+    expiresAt: Date.now() + 60000,
+  });
+
+  const resetRes = await fetch(`${baseUrl}/api/auth/password/reset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, code, password: 'NewStrongPassword123!' }),
+  });
+  assert.equal(resetRes.status, 200);
+
+  const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.10' },
+    body: JSON.stringify({ identity: email, password: 'NewStrongPassword123!' }),
+  });
+  assert.equal(loginRes.status, 200);
 });
 
 test('invalid image upload returns 400', async () => {

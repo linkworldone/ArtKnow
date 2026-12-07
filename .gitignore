@@ -1,7 +1,9 @@
 data/*.json
+data/*.db
+data/*.db-wal
+data/*.db-shm
 data/uploads/
 __pycache__/
 .venv/
 .env
 node_modules/
-
