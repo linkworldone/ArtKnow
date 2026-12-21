@@ -678,7 +678,7 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
       try {
         await api(`/api/contributions/${encodeURIComponent(id)}/status`, {
           method: 'PATCH',
-          body: JSON.stringify({ status }),
+          body: JSON.stringify({ status, apply: status === 'SOURCE_VERIFIED' }),
         });
         toast(t('状态已更新', 'Status updated'));
         await loadWorks();

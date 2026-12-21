@@ -282,3 +282,55 @@ test('invalid image upload returns 400', async () => {
   });
   assert.equal(res.status, 400);
 });
+
+test('artwork and contribution with uploaded images are persisted and served via /uploads', async () => {
+  const user = await signInWithWallet();
+  const tinyPng =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  const artRes = await fetch(`${baseUrl}/api/artworks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: user.cookie },
+    body: JSON.stringify({
+      title: 'Uploaded Painting',
+      artist: 'Local Artist',
+      year: '2024',
+      type: '绘画',
+      source: 'https://example.com/uploaded-painting',
+      imageData: tinyPng,
+      imageName: 'painting.png',
+    }),
+  });
+  assert.equal(artRes.status, 201);
+  const { item: art } = await artRes.json();
+  assert.match(art.image, /^\/uploads\/[a-f0-9-]+\.png$/);
+
+  const imgRes = await fetch(`${baseUrl}${art.image}`);
+  assert.equal(imgRes.status, 200);
+  assert.equal(imgRes.headers.get('content-type'), 'image/png');
+
+  const contribRes = await fetch(`${baseUrl}/api/contributions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: user.cookie },
+    body: JSON.stringify({
+      artworkId: art.id,
+      field: 'medium',
+      value: 'Oil on wood',
+      source: 'https://example.com/detail-photo',
+      imageData: tinyPng,
+      imageName: 'detail.png',
+    }),
+  });
+  assert.equal(contribRes.status, 201);
+  const { item: contrib } = await contribRes.json();
+  assert.match(contrib.image, /^\/uploads\/[a-f0-9-]+\.png$/);
+
+  const contribImgRes = await fetch(`${baseUrl}${contrib.image}`);
+  assert.equal(contribImgRes.status, 200);
+
+  const detailRes = await fetch(`${baseUrl}/api/artworks/${art.id}`);
+  assert.equal(detailRes.status, 200);
+  const detail = await detailRes.json();
+  assert.equal(detail.contributions.length, 1);
+  assert.equal(detail.contributions[0].image, contrib.image);
+});
