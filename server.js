@@ -129,7 +129,18 @@ function cookieToken(req) {
   return item ? decodeURIComponent(item.slice('artknow_session='.length)) : '';
 }
 
-function setSession(res, user, needsPassword = false) {
+function requestScheme(req) {
+  if (TRUST_PROXY) {
+    const proto = req.headers['x-forwarded-proto'];
+    if (typeof proto === 'string' && proto.trim()) {
+      const first = proto.split(',')[0].trim().toLowerCase();
+      if (first === 'https' || first === 'http') return first;
+    }
+  }
+  return req.socket.encrypted ? 'https' : 'http';
+}
+
+function setSession(req, res, user, needsPassword = false) {
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000;
   store.setSession({
@@ -138,7 +149,7 @@ function setSession(res, user, needsPassword = false) {
     expiresAt,
     needsPassword,
   });
-  const secureFlag = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const secureFlag = requestScheme(req) === 'https' ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
     `artknow_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800${secureFlag}`
@@ -447,16 +458,18 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/auth/wallet/challenge') {
       const b = await readJsonBody(req);
-      const address = clean(b.address, 64);
-      if (!/^0x[a-fA-F0-9]{40}$/.test(address)) {
+      const rawAddress = clean(b.address, 64);
+      if (!/^0x[a-fA-F0-9]{40}$/.test(rawAddress)) {
         return send(res, 400, { error: 'Connect a valid Ethereum wallet' });
       }
       if (isLimited(`wallet:${clientIp(req)}`, 10, 10 * 60 * 1000)) {
         return send(res, 429, { error: 'Too many wallet verification attempts' });
       }
+      const { getAddress } = require('ethers');
+      const address = getAddress(rawAddress);
       const existing = store.getUserByWallet(address);
       const domain = clean(process.env.ARTKNOW_DOMAIN || req.headers.host, 255);
-      const scheme = process.env.NODE_ENV === 'production' ? 'https' : 'http';
+      const scheme = requestScheme(req);
       const nonce = crypto.randomBytes(16).toString('hex').slice(0, 24);
       const issued = new Date();
       const expires = new Date(Date.now() + 5 * 60 * 1000);
@@ -486,7 +499,7 @@ const server = http.createServer(async (req, res) => {
         const { SiweMessage } = await import('siwe');
         const parsed = new SiweMessage(message);
         const domain = clean(process.env.ARTKNOW_DOMAIN || req.headers.host, 255);
-        const scheme = process.env.NODE_ENV === 'production' ? 'https' : 'http';
+        const scheme = requestScheme(req);
         const verified = await parsed.verify({ signature, nonce, domain });
         if (
           !verified.success ||
@@ -495,13 +508,14 @@ const server = http.createServer(async (req, res) => {
         ) {
           return send(res, 401, { error: 'Wallet signature could not be verified' });
         }
-      } catch {
+      } catch (err) {
+        console.error('SIWE verify error:', err && err.message ? err.message : err);
         return send(res, 401, { error: 'Wallet signature could not be verified' });
       }
 
       const existing = store.getUserByWallet(challenge.address);
       if (existing) {
-        setSession(res, existing, false);
+        setSession(req, res, existing, false);
         return send(res, 200, { user: safeUser(existing) });
       }
 
@@ -514,14 +528,14 @@ const server = http.createServer(async (req, res) => {
         createdAt: new Date().toISOString(),
       };
       store.insertUser(user);
-      setSession(res, user, false);
+      setSession(req, res, user, false);
       return send(res, 201, { user: safeUser(user) });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
       const s = currentSession(req);
       if (s) store.deleteUserSessions(s.user.id);
-      const secureFlag = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+      const secureFlag = requestScheme(req) === 'https' ? '; Secure' : '';
       res.setHeader('Set-Cookie', `artknow_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureFlag}`);
       return send(res, 200, { ok: true });
     }

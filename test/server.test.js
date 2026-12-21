@@ -74,12 +74,12 @@ test.after(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-async function signInWithWallet(wallet = Wallet.createRandom()) {
+async function signInWithWallet(wallet = Wallet.createRandom(), { lowercase = false } = {}) {
   const ip = `203.0.113.${Math.floor(Math.random() * 200) + 1}`;
   const challengeRes = await fetch(`${baseUrl}/api/auth/wallet/challenge`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
-    body: JSON.stringify({ address: wallet.address }),
+    body: JSON.stringify({ address: lowercase ? wallet.address.toLowerCase() : wallet.address }),
   });
   assert.equal(challengeRes.status, 200);
   const challenge = await challengeRes.json();
@@ -183,10 +183,10 @@ test('wallet sign-in allows immediate forum post, artwork creation, contribution
   assert.equal(listJson.items[0].voteCounts.support, 3);
 });
 
-test('returning wallet user can sign in again via SIWE', async () => {
+test('returning wallet user and lowercase MetaMask address can sign in via SIWE', async () => {
   const wallet = Wallet.createRandom();
-  await signInWithWallet(wallet);
-  const second = await signInWithWallet(wallet);
+  await signInWithWallet(wallet, { lowercase: true });
+  const second = await signInWithWallet(wallet, { lowercase: true });
   assert.equal(second.user.wallet, wallet.address.toLowerCase());
 });
 
