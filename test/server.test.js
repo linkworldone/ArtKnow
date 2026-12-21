@@ -308,6 +308,13 @@ test('artwork and contribution with uploaded images are persisted and served via
   const imgRes = await fetch(`${baseUrl}${art.image}`);
   assert.equal(imgRes.status, 200);
   assert.equal(imgRes.headers.get('content-type'), 'image/png');
+  assert.match(imgRes.headers.get('cache-control') || '', /max-age=31536000/);
+
+  // Cross-language category filter: Painting matches 绘画
+  const enFilter = await fetch(`${baseUrl}/api/artworks?type=Painting`);
+  assert.equal(enFilter.status, 200);
+  const enJson = await enFilter.json();
+  assert.ok(enJson.items.some((a) => a.id === art.id));
 
   const contribRes = await fetch(`${baseUrl}/api/contributions`, {
     method: 'POST',

@@ -170,6 +170,17 @@ function createStore(dbFile, legacyJsonFile) {
     CREATE INDEX IF NOT EXISTS idx_votes_contribution ON votes(contributionId);
   `);
 
+  for (const sql of [
+    "ALTER TABLE artworks ADD COLUMN lang TEXT DEFAULT 'zh'",
+    "ALTER TABLE contributions ADD COLUMN lang TEXT DEFAULT 'zh'",
+  ]) {
+    try {
+      sqlite.exec(sql);
+    } catch {
+      // Column already exists
+    }
+  }
+
   function mapArtwork(row) {
     if (!row) return null;
     return {
@@ -188,6 +199,7 @@ function createStore(dbFile, legacyJsonFile) {
       imageSource: row.imageSource,
       source: row.source,
       status: row.status,
+      lang: row.lang || 'zh',
       createdAt: row.createdAt,
       submittedBy: row.submittedBy,
       submittedById: row.submittedById,
@@ -209,6 +221,7 @@ function createStore(dbFile, legacyJsonFile) {
       image: row.image,
       imageName: row.imageName,
       status: row.status,
+      lang: row.lang || 'zh',
       createdAt: row.createdAt,
       history: JSON.parse(row.historyJson || '[]'),
     };
@@ -354,12 +367,32 @@ function createStore(dbFile, legacyJsonFile) {
       sqlite.prepare('DELETE FROM wallet_nonces WHERE expiresAt <= ?').run(now);
     },
 
-    listArtworks({ q = '', type = '', page = 1, limit = 50 } = {}) {
+    listArtworks({ q = '', type = '', lang = '', page = 1, limit = 50 } = {}) {
+      const TYPE_GROUPS = {
+        painting: ['绘画', 'painting', 'Painting'],
+        '绘画': ['绘画', 'painting', 'Painting'],
+        sculpture: ['雕塑', 'sculpture', 'Sculpture'],
+        '雕塑': ['雕塑', 'sculpture', 'Sculpture'],
+        photography: ['摄影', 'photography', 'Photography'],
+        '摄影': ['摄影', 'photography', 'Photography'],
+        other: ['其他', 'other', 'Other'],
+        '其他': ['其他', 'other', 'Other'],
+      };
       const where = [];
       const params = [];
       if (type) {
-        where.push('type = ?');
-        params.push(type);
+        const group = TYPE_GROUPS[type.toLowerCase()] || TYPE_GROUPS[type];
+        if (group) {
+          where.push(`type IN (${group.map(() => '?').join(',')})`);
+          params.push(...group);
+        } else {
+          where.push('type = ?');
+          params.push(type);
+        }
+      }
+      if (lang) {
+        where.push('lang = ?');
+        params.push(lang);
       }
       if (q) {
         const like = `%${q}%`;
@@ -422,6 +455,9 @@ function createStore(dbFile, legacyJsonFile) {
         JSON.stringify(artwork.history || []),
         maxOrder + 1
       );
+      if (artwork.lang) {
+        sqlite.prepare('UPDATE artworks SET lang = ? WHERE id = ?').run(artwork.lang, artwork.id);
+      }
     },
 
     updateArtworkStatus(id, status, history) {
@@ -511,8 +547,8 @@ function createStore(dbFile, legacyJsonFile) {
     insertContribution(c) {
       sqlite
         .prepare(
-          `INSERT INTO contributions (id, artworkId, field, value, source, contributor, contributorId, image, imageName, status, createdAt, historyJson)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO contributions (id, artworkId, field, value, source, contributor, contributorId, image, imageName, status, lang, createdAt, historyJson)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           c.id,
@@ -525,6 +561,7 @@ function createStore(dbFile, legacyJsonFile) {
           c.image || '',
           c.imageName || '',
           c.status || 'UNDER_REVIEW',
+          c.lang || 'zh',
           c.createdAt,
           JSON.stringify(c.history || [])
         );

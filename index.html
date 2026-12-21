@@ -172,8 +172,13 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
     let f = '全部';
     let q = '';
     let activeArtwork = 'AK-000001';
-    let language = localStorage.getItem('artknow-language') || 'zh';
+    let language = localStorage.getItem('artknow-language') || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
     let currentUser = null;
+
+    function normalizeType(type) {
+      const map = { '绘画': 'painting', painting: 'painting', '雕塑': 'sculpture', sculpture: 'sculpture', '摄影': 'photography', photography: 'photography', '其他': 'other', other: 'other' };
+      return map[String(type || '').trim().toLowerCase()] || map[String(type || '').trim()] || String(type || '').trim().toLowerCase();
+    }
 
     const english = {
       '星夜': 'The Starry Night',
@@ -376,7 +381,7 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
     function draw() {
       const list = data.filter(
         (x) =>
-          (f === '全部' || x.type === f) &&
+          (f === '全部' || normalizeType(x.type) === normalizeType(f)) &&
           [tr(x.title), tr(x.artist), tr(x.movement), x.title, x.artist, x.movement]
             .join(' ')
             .toLowerCase()
@@ -600,6 +605,7 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
             region: document.querySelector('#newRegion').value,
             source: document.querySelector('#newSource').value,
             submittedBy: document.querySelector('#newContributor').value,
+            lang: language,
             imageData: file ? await imageToData(file) : '',
             imageName: file?.name || '',
           }),
@@ -625,6 +631,7 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
             value: document.querySelector('#value').value,
             source: document.querySelector('#source').value,
             contributor: document.querySelector('#contributor').value,
+            lang: language,
             imageData: file ? await imageToData(file) : '',
             imageName: file?.name || '',
           }),

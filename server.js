@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { createStore } = require('./db');
+const { createMediaStorage } = require('./storage');
 
 const PORT = Number(process.env.PORT || 3000);
 const LEGACY_DATA_FILE = process.env.ARTKNOW_DATA_FILE || path.join(__dirname, 'data', 'store.json');
@@ -36,6 +37,7 @@ class HttpError extends Error {
 }
 
 const store = createStore(DB_FILE, LEGACY_DATA_FILE);
+const media = createMediaStorage({ uploadsDir: UPLOADS_DIR });
 const limits = new Map();
 let catalogIndexed = false;
 
@@ -50,11 +52,12 @@ function pruneLimits() {
 const cleanupTimer = setInterval(pruneLimits, 10 * 60 * 1000);
 cleanupTimer.unref();
 
-function send(res, status, data, type = 'application/json; charset=utf-8') {
+function send(res, status, data, type = 'application/json; charset=utf-8', extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': type,
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
+    ...extraHeaders,
   });
   res.end(type.startsWith('application/json') ? JSON.stringify(data) : data);
 }
@@ -224,7 +227,7 @@ function originAllowed(req) {
   }
 }
 
-function storeImage(data) {
+async function storeImage(data) {
   if (!data) return '';
   const match = String(data).match(/^data:image\/(png|jpeg|webp);base64,/i);
   if (!match) {
@@ -235,10 +238,7 @@ function storeImage(data) {
     throw new HttpError(413, 'Image must be under 5 MB');
   }
   const ext = match[1].toLowerCase().replace('jpeg', 'jpg');
-  const name = `${crypto.randomUUID()}.${ext}`;
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-  fs.writeFileSync(path.join(UPLOADS_DIR, name), raw);
-  return `/uploads/${name}`;
+  return media.saveImage(raw, ext);
 }
 
 function visionHeaders() {
@@ -325,16 +325,7 @@ function publicContribution(c) {
 }
 
 function removeUploadedFiles(paths) {
-  for (const p of paths || []) {
-    if (typeof p === 'string' && p.startsWith('/uploads/')) {
-      const file = path.join(UPLOADS_DIR, path.basename(p));
-      try {
-        if (fs.existsSync(file)) fs.unlinkSync(file);
-      } catch {
-        // Ignore cleanup failure
-      }
-    }
-  }
+  media.removeLocalFiles(paths);
 }
 
 const CLAIM_FIELD_MAP = {
@@ -541,11 +532,18 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/health') {
-      return send(res, 200, { status: 'ok', service: 'ArtKnow API', storage: 'sqlite' });
+      return send(res, 200, {
+        status: 'ok',
+        service: 'ArtKnow API',
+        storage: 'sqlite',
+        mediaStorage: media.mode,
+      });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/stats') {
-      return send(res, 200, store.getStats());
+      return send(res, 200, store.getStats(), 'application/json; charset=utf-8', {
+        'Cache-Control': 'public, max-age=15, stale-while-revalidate=60',
+      });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/docs') {
@@ -591,6 +589,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/forum') {
       const user = authRequired(req, res);
       if (!user) return;
+      if (isLimited(`forum:${user.id}`, 20, 10 * 60 * 1000)) {
+        return send(res, 429, { error: 'Too many forum posts. Try again later.' });
+      }
       const b = await readJsonBody(req);
       const message = clean(b.message, 2000);
       if (!message) return send(res, 400, { error: 'Message is required' });
@@ -610,19 +611,29 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/artworks') {
       const q = clean(url.searchParams.get('q'), 100).toLowerCase();
       const type = clean(url.searchParams.get('type'), 40);
+      const lang = clean(url.searchParams.get('lang'), 16);
       const { page, limit } = parsePagination(url);
-      const result = store.listArtworks({ q, type, page, limit });
-      return send(res, 200, {
-        items: result.items.map(publicArtwork),
-        total: result.total,
-        page,
-        limit,
-      });
+      const result = store.listArtworks({ q, type, lang, page, limit });
+      return send(
+        res,
+        200,
+        {
+          items: result.items.map(publicArtwork),
+          total: result.total,
+          page,
+          limit,
+        },
+        'application/json; charset=utf-8',
+        { 'Cache-Control': 'public, max-age=15, stale-while-revalidate=60' }
+      );
     }
 
     if (req.method === 'POST' && url.pathname === '/api/artworks') {
       const user = authRequired(req, res);
       if (!user) return;
+      if (isLimited(`artwork:${user.id}`, 15, 60 * 60 * 1000)) {
+        return send(res, 429, { error: 'Too many artwork submissions. Try again later.' });
+      }
       const b = await readJsonBody(req);
       const title = clean(b.title, 200);
       const artist = clean(b.artist, 200);
@@ -647,13 +658,13 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      const image = storeImage(b.imageData);
+      const image = await storeImage(b.imageData);
       const artwork = {
         id: store.nextArtworkId(),
         title,
         artist,
         year,
-        type: type || '其他',
+        type: type || 'other',
         movement: clean(b.movement, 120),
         medium: clean(b.medium, 120),
         materials: clean(b.materials, 240),
@@ -664,6 +675,7 @@ const server = http.createServer(async (req, res) => {
         imageSource: source,
         source,
         status: 'UNVERIFIED',
+        lang: clean(b.lang, 16) || 'zh',
         createdAt: new Date().toISOString(),
         submittedBy,
         submittedById: user.id,
@@ -755,6 +767,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/contributions') {
       const user = authRequired(req, res);
       if (!user) return;
+      if (isLimited(`contrib:${user.id}`, 30, 60 * 60 * 1000)) {
+        return send(res, 429, { error: 'Too many contributions. Try again later.' });
+      }
       const b = await readJsonBody(req);
       const art = store.getArtworkById(clean(b.artworkId, 40));
       const field = clean(b.field, 80);
@@ -769,7 +784,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 400, { error: 'Provide a source URL or a meaningful bibliographic reference' });
       }
 
-      const image = storeImage(b.imageData);
+      const image = await storeImage(b.imageData);
       let imageIndexed = false;
       if (image && VISION_URL) {
         try {
@@ -802,6 +817,7 @@ const server = http.createServer(async (req, res) => {
         image,
         imageName: clean(b.imageName, 200),
         status: 'UNDER_REVIEW',
+        lang: clean(b.lang, 16) || 'zh',
         createdAt: new Date().toISOString(),
         history: [{ status: 'UNDER_REVIEW', at: new Date().toISOString(), by: contributor }],
       };
@@ -968,7 +984,9 @@ const server = http.createServer(async (req, res) => {
       const file = path.join(UPLOADS_DIR, uploadMatch[1]);
       if (!fs.existsSync(file)) return send(res, 404, { error: 'Image not found' });
       const mime = file.endsWith('.jpg') ? 'image/jpeg' : file.endsWith('.png') ? 'image/png' : 'image/webp';
-      return send(res, 200, fs.readFileSync(file), mime);
+      return send(res, 200, fs.readFileSync(file), mime, {
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
     }
 
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
