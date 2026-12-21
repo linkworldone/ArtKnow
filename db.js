@@ -430,6 +430,60 @@ function createStore(dbFile, legacyJsonFile) {
         .run(status, JSON.stringify(history || []), id);
     },
 
+    updateArtworkFields(id, updates, claims, history) {
+      const allowed = [
+        'title',
+        'artist',
+        'year',
+        'type',
+        'movement',
+        'medium',
+        'materials',
+        'dimensions',
+        'region',
+        'source',
+      ];
+      const sets = [];
+      const params = [];
+      for (const key of allowed) {
+        if (updates[key] !== undefined) {
+          sets.push(`${key} = ?`);
+          params.push(updates[key]);
+        }
+      }
+      if (claims !== undefined) {
+        sets.push('claimsJson = ?');
+        params.push(JSON.stringify(claims));
+      }
+      if (history !== undefined) {
+        sets.push('historyJson = ?');
+        params.push(JSON.stringify(history));
+      }
+      if (!sets.length) return;
+      params.push(id);
+      sqlite.prepare(`UPDATE artworks SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    },
+
+    deleteArtwork(id) {
+      const art = sqlite.prepare('SELECT image FROM artworks WHERE id = ?').get(id);
+      if (!art) return { deleted: false, imagePaths: [] };
+      const contribs = sqlite.prepare('SELECT id, image FROM contributions WHERE artworkId = ?').all(id);
+      const imagePaths = [art.image, ...contribs.map((c) => c.image)].filter(Boolean);
+      sqlite.exec('BEGIN');
+      try {
+        for (const c of contribs) {
+          sqlite.prepare('DELETE FROM votes WHERE contributionId = ?').run(c.id);
+        }
+        sqlite.prepare('DELETE FROM contributions WHERE artworkId = ?').run(id);
+        sqlite.prepare('DELETE FROM artworks WHERE id = ?').run(id);
+        sqlite.exec('COMMIT');
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+      return { deleted: true, imagePaths };
+    },
+
     listContributions({ status = '', artworkId = '', page = 1, limit = 50 } = {}) {
       const where = [];
       const params = [];
@@ -480,6 +534,21 @@ function createStore(dbFile, legacyJsonFile) {
       sqlite
         .prepare('UPDATE contributions SET status = ?, historyJson = ? WHERE id = ?')
         .run(status, JSON.stringify(history || []), id);
+    },
+
+    deleteContribution(id) {
+      const row = sqlite.prepare('SELECT image FROM contributions WHERE id = ?').get(id);
+      if (!row) return { deleted: false, image: '' };
+      sqlite.exec('BEGIN');
+      try {
+        sqlite.prepare('DELETE FROM votes WHERE contributionId = ?').run(id);
+        sqlite.prepare('DELETE FROM contributions WHERE id = ?').run(id);
+        sqlite.exec('COMMIT');
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+      return { deleted: true, image: row.image || '' };
     },
 
     getVoteCounts(contributionId) {
@@ -630,6 +699,43 @@ function createStore(dbFile, legacyJsonFile) {
 
     deleteWalletNonce(nonce) {
       sqlite.prepare('DELETE FROM wallet_nonces WHERE nonce = ?').run(nonce);
+    },
+
+    listUserActivity(userId) {
+      const artworks = sqlite
+        .prepare('SELECT * FROM artworks WHERE submittedById = ? ORDER BY createdAt DESC LIMIT 50')
+        .all(userId)
+        .map(mapArtwork);
+      const contributions = sqlite
+        .prepare('SELECT * FROM contributions WHERE contributorId = ? ORDER BY createdAt DESC LIMIT 50')
+        .all(userId)
+        .map(mapContribution);
+      const votes = sqlite
+        .prepare('SELECT id, contributionId, choice, createdAt FROM votes WHERE userId = ? ORDER BY createdAt DESC LIMIT 50')
+        .all(userId);
+      return { artworks, contributions, votes };
+    },
+
+    getStats() {
+      const artworks = sqlite.prepare('SELECT COUNT(*) AS c FROM artworks').get().c;
+      const messages = sqlite.prepare('SELECT COUNT(*) AS c FROM messages').get().c;
+      const users = sqlite.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+      const votes = sqlite.prepare('SELECT COUNT(*) AS c FROM votes').get().c;
+      const contribRows = sqlite.prepare('SELECT status, COUNT(*) AS c FROM contributions GROUP BY status').all();
+      const contributionsByStatus = {};
+      let contributionsTotal = 0;
+      for (const r of contribRows) {
+        contributionsByStatus[r.status] = r.c;
+        contributionsTotal += r.c;
+      }
+      return {
+        artworks,
+        contributions: contributionsTotal,
+        contributionsByStatus,
+        votes,
+        forumMessages: messages,
+        users,
+      };
     },
 
     close() {

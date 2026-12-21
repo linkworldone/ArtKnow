@@ -397,6 +397,84 @@ function publicContribution(c) {
   };
 }
 
+function removeUploadedFiles(paths) {
+  for (const p of paths || []) {
+    if (typeof p === 'string' && p.startsWith('/uploads/')) {
+      const file = path.join(UPLOADS_DIR, path.basename(p));
+      try {
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+  }
+}
+
+const CLAIM_FIELD_MAP = {
+  title: 'title',
+  '作品名称': 'title',
+  artist: 'artist',
+  '艺术家': 'artist',
+  year: 'year',
+  'creation date': 'year',
+  'date': 'year',
+  '创作年份': 'year',
+  '创作年代': 'year',
+  type: 'type',
+  category: 'type',
+  '类型': 'type',
+  movement: 'movement',
+  'art movement': 'movement',
+  '艺术流派': 'movement',
+  medium: 'medium',
+  '媒介': 'medium',
+  '媒介与材料': 'medium',
+  materials: 'materials',
+  '材料': 'materials',
+  dimensions: 'dimensions',
+  '尺寸': 'dimensions',
+  region: 'region',
+  '国家或地区': 'region',
+  source: 'source',
+  '参考来源': 'source',
+};
+
+function applyContributionToArtwork(c, actorLabel) {
+  const artwork = store.getArtworkById(c.artworkId);
+  if (!artwork) throw new HttpError(404, 'Artwork not found');
+  const mappedField = CLAIM_FIELD_MAP[String(c.field || '').trim().toLowerCase()];
+  const claims = [
+    ...(artwork.claims || []),
+    {
+      contributionId: c.id,
+      field: c.field,
+      value: c.value,
+      source: c.source,
+      appliedAt: new Date().toISOString(),
+      appliedBy: actorLabel,
+    },
+  ];
+  const updates = {};
+  if (mappedField) {
+    updates[mappedField] = c.value;
+  }
+  const history = [
+    ...(artwork.history || []),
+    {
+      event: 'claim_applied',
+      contributionId: c.id,
+      field: mappedField || c.field,
+      previousValue: mappedField ? artwork[mappedField] || '' : '',
+      newValue: c.value,
+      source: c.source,
+      at: new Date().toISOString(),
+      by: actorLabel,
+    },
+  ];
+  store.updateArtworkFields(artwork.id, updates, claims, history);
+  return store.getArtworkById(artwork.id);
+}
+
 function publicArtwork(a) {
   const { items: contributions } = store.listContributions({ artworkId: a.id, page: 1, limit: 100 });
   return {
@@ -417,6 +495,7 @@ function publicArtwork(a) {
     submittedBy: a.submittedBy || '',
     createdAt: a.createdAt || '',
     claims: a.claims || [],
+    history: a.history || [],
     contributions: contributions.map(publicContribution),
   };
 }
@@ -593,6 +672,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/auth/password/set') {
       const s = currentSession(req);
       if (!s) return send(res, 401, { error: 'Register or sign in first' });
+      if (s.user.passwordHash && !s.session.needsPassword) {
+        return send(res, 400, { error: 'Password is already set. Use /api/auth/password/change instead.' });
+      }
       const b = await readJsonBody(req);
       if (!validPassword(b.password)) {
         return send(res, 400, { error: 'Password must contain 12 to 128 characters' });
@@ -600,6 +682,33 @@ const server = http.createServer(async (req, res) => {
       store.updateUserPassword(s.user.id, await passwordHash(b.password));
       store.clearSessionNeedsPassword(s.session.tokenHash);
       return send(res, 200, { user: safeUser(store.getUserById(s.user.id)) });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/auth/password/change') {
+      const user = authRequired(req, res);
+      if (!user) return;
+      const b = await readJsonBody(req);
+      if (typeof b.currentPassword !== 'string' || !(await passwordMatches(b.currentPassword, user.passwordHash))) {
+        return send(res, 401, { error: 'Current password is incorrect' });
+      }
+      if (!validPassword(b.newPassword)) {
+        return send(res, 400, { error: 'New password must contain 12 to 128 characters' });
+      }
+      store.updateUserPassword(user.id, await passwordHash(b.newPassword));
+      const updatedUser = store.getUserById(user.id);
+      setSession(res, updatedUser);
+      return send(res, 200, { user: safeUser(updatedUser) });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/auth/me/activity') {
+      const user = authRequired(req, res);
+      if (!user) return;
+      const activity = store.listUserActivity(user.id);
+      return send(res, 200, {
+        artworks: activity.artworks.map(publicArtwork),
+        contributions: activity.contributions.map(publicContribution),
+        votes: activity.votes,
+      });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/auth/wallet/challenge') {
@@ -684,6 +793,10 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { status: 'ok', service: 'ArtKnow API', storage: 'sqlite' });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/stats') {
+      return send(res, 200, store.getStats());
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/docs') {
       return send(res, 200, {
         title: 'ArtKnow Public API',
@@ -692,23 +805,29 @@ const server = http.createServer(async (req, res) => {
         authentication: 'No API key required for current public read endpoints or image search',
         endpoints: [
           { method: 'GET', path: '/api/auth/me', description: 'Current signed-in account' },
+          { method: 'GET', path: '/api/auth/me/activity', description: 'Current signed-in user artworks, contributions, and votes' },
           { method: 'POST', path: '/api/auth/email/code', description: 'Send a registration code using configured SMTP' },
           { method: 'POST', path: '/api/auth/email/register', description: 'Verify email code and create password account' },
           { method: 'POST', path: '/api/auth/password/reset/code', description: 'Send a password reset code to registered email' },
           { method: 'POST', path: '/api/auth/password/reset', description: 'Reset password using email verification code' },
+          { method: 'POST', path: '/api/auth/password/change', description: 'Change password with current password' },
           { method: 'POST', path: '/api/auth/wallet/challenge', description: 'Create a one-time SIWE wallet challenge for registration or sign-in' },
           { method: 'POST', path: '/api/auth/wallet/verify', description: 'Verify SIWE signature and sign in or create wallet account' },
           { method: 'POST', path: '/api/auth/login', description: 'Sign in with email or wallet and password' },
-          { method: 'POST', path: '/api/auth/password/set', description: 'Set the required password after wallet registration' },
+          { method: 'POST', path: '/api/auth/password/set', description: 'Set the initial password after wallet registration' },
           { method: 'POST', path: '/api/auth/logout', description: 'End the current session' },
           { method: 'GET', path: '/api/health', description: 'Service status' },
+          { method: 'GET', path: '/api/stats', description: 'Public catalog and community statistics' },
           { method: 'GET', path: '/api/artworks', query: { q: 'Search', type: 'Category', page: 'Page number', limit: 'Page size' } },
           { method: 'POST', path: '/api/artworks', description: 'Propose an artwork record with an optional image and source' },
           { method: 'GET', path: '/api/artworks/{id}', description: 'Artwork details and related contributions' },
           { method: 'PATCH', path: '/api/artworks/{id}/status', description: 'Admin: update artwork status' },
+          { method: 'DELETE', path: '/api/artworks/{id}', description: 'Admin: delete artwork and related data' },
           { method: 'GET', path: '/api/contributions?status=UNDER_REVIEW', query: { page: 'Page number', limit: 'Page size' } },
           { method: 'POST', path: '/api/contributions', description: 'Submit sourced claim' },
           { method: 'PATCH', path: '/api/contributions/{id}/status', description: 'Admin: update contribution status' },
+          { method: 'POST', path: '/api/contributions/{id}/apply', description: 'Admin: apply verified claim to artwork record' },
+          { method: 'DELETE', path: '/api/contributions/{id}', description: 'Author (unreviewed) or admin: delete contribution' },
           { method: 'POST', path: '/api/contributions/{id}/votes', description: 'Vote on contribution' },
           { method: 'POST', path: '/api/recognition/index-catalog', description: 'Index artwork source images with OpenCLIP' },
           { method: 'POST', path: '/api/recognize', description: 'Find up to five image-similarity candidates (public)' },
@@ -853,6 +972,27 @@ const server = http.createServer(async (req, res) => {
       return a ? send(res, 200, publicArtwork(a)) : send(res, 404, { error: 'Artwork not found' });
     }
 
+    if (req.method === 'DELETE' && artworkMatch) {
+      const admin = adminRequired(req, res);
+      if (!admin) return;
+      const artworkId = decodeURIComponent(artworkMatch[1]);
+      const { deleted, imagePaths } = store.deleteArtwork(artworkId);
+      if (!deleted) return send(res, 404, { error: 'Artwork not found' });
+      removeUploadedFiles(imagePaths);
+      if (VISION_URL) {
+        try {
+          await fetch(`${VISION_URL}/delete`, {
+            method: 'POST',
+            headers: visionHeaders(),
+            body: JSON.stringify({ artworkId }),
+          });
+        } catch {
+          // Best-effort vector cleanup
+        }
+      }
+      return send(res, 200, { ok: true, artworkId });
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/contributions') {
       const status = clean(url.searchParams.get('status'), 30);
       if (status && !STATUSES.has(status)) {
@@ -939,7 +1079,48 @@ const server = http.createServer(async (req, res) => {
         { event: 'admin_status_changed', status, at: new Date().toISOString(), by: admin.label },
       ];
       store.updateContributionStatus(c.id, status, history);
-      return send(res, 200, { item: publicContribution(store.getContributionById(c.id)) });
+      let updatedArtwork = null;
+      if (b.apply === true && ['SOURCE_VERIFIED', 'EXPERT_REVIEWED', 'COMMUNITY_SUPPORTED'].includes(status)) {
+        updatedArtwork = publicArtwork(applyContributionToArtwork(c, admin.label));
+      }
+      return send(res, 200, {
+        item: publicContribution(store.getContributionById(c.id)),
+        ...(updatedArtwork ? { artwork: updatedArtwork } : {}),
+      });
+    }
+
+    const contribApplyMatch = url.pathname.match(/^\/api\/contributions\/([^/]+)\/apply$/);
+    if (req.method === 'POST' && contribApplyMatch) {
+      const admin = adminRequired(req, res);
+      if (!admin) return;
+      const c = store.getContributionById(decodeURIComponent(contribApplyMatch[1]));
+      if (!c) return send(res, 404, { error: 'Contribution not found' });
+      const updatedArtwork = applyContributionToArtwork(c, admin.label);
+      const history = [
+        ...(c.history || []),
+        { event: 'applied_to_artwork', at: new Date().toISOString(), by: admin.label },
+      ];
+      const nextStatus = c.status === 'UNDER_REVIEW' ? 'SOURCE_VERIFIED' : c.status;
+      store.updateContributionStatus(c.id, nextStatus, history);
+      return send(res, 200, {
+        item: publicContribution(store.getContributionById(c.id)),
+        artwork: publicArtwork(updatedArtwork),
+      });
+    }
+
+    const contribMatch = url.pathname.match(/^\/api\/contributions\/([^/]+)$/);
+    if (req.method === 'DELETE' && contribMatch) {
+      const user = authRequired(req, res);
+      if (!user) return;
+      const c = store.getContributionById(decodeURIComponent(contribMatch[1]));
+      if (!c) return send(res, 404, { error: 'Contribution not found' });
+      const canDelete = isAdminUser(user) || (c.contributorId === user.id && c.status === 'UNDER_REVIEW');
+      if (!canDelete) {
+        return send(res, 403, { error: 'Only an admin or the author of an unreviewed claim can delete it' });
+      }
+      const { deleted, image } = store.deleteContribution(c.id);
+      if (deleted && image) removeUploadedFiles([image]);
+      return send(res, 200, { ok: true, id: c.id });
     }
 
     const voteMatch = url.pathname.match(/^\/api\/contributions\/([^/]+)\/votes$/);
@@ -1071,6 +1252,20 @@ if (require.main === module) {
       indexCatalogArtworks().catch(() => {});
     }
   });
+
+  const shutdown = () => {
+    clearInterval(cleanupTimer);
+    server.close(() => {
+      try {
+        store.close();
+      } catch {
+        // Ignore close errors
+      }
+      process.exit(0);
+    });
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 module.exports = { server, store };

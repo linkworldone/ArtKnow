@@ -237,3 +237,113 @@ test('invalid image upload returns 400', async () => {
   });
   assert.equal(res.status, 400);
 });
+
+test('stats, user activity, password change, apply claim, and deletes work', async () => {
+  const userCookie = await createAuthedUser('author@example.com', 'InitialPass123!');
+  const otherCookie = await createAuthedUser('other@example.com', 'OtherPass12345!');
+  const adminCookie = await createAuthedUser('admin2@example.com', 'AdminPass12345!');
+
+  // Ensure /api/auth/password/set rejects already-configured accounts
+  const setBlocked = await fetch(`${baseUrl}/api/auth/password/set`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+    body: JSON.stringify({ password: 'BypassAttempt123!' }),
+  });
+  assert.equal(setBlocked.status, 400);
+
+  // Change password properly
+  const changeRes = await fetch(`${baseUrl}/api/auth/password/change`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+    body: JSON.stringify({ currentPassword: 'InitialPass123!', newPassword: 'UpdatedPass123!' }),
+  });
+  assert.equal(changeRes.status, 200);
+  const refreshedCookie = changeRes.headers.get('set-cookie').split(';')[0];
+
+  // Create artwork and contribution
+  const artRes = await fetch(`${baseUrl}/api/artworks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: refreshedCookie },
+    body: JSON.stringify({
+      title: 'Test Landscape',
+      artist: 'Test Painter',
+      year: '1900',
+      source: 'https://museum.example/test-landscape',
+    }),
+  });
+  assert.equal(artRes.status, 201);
+  const { item: art } = await artRes.json();
+
+  const claimRes = await fetch(`${baseUrl}/api/contributions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: refreshedCookie },
+    body: JSON.stringify({
+      artworkId: art.id,
+      field: 'year',
+      value: '1901',
+      source: 'https://museum.example/updated-catalogue',
+    }),
+  });
+  assert.equal(claimRes.status, 201);
+  const { item: claim } = await claimRes.json();
+
+  // Other user cannot delete someone else's contribution
+  const forbiddenDel = await fetch(`${baseUrl}/api/contributions/${claim.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: otherCookie },
+  });
+  assert.equal(forbiddenDel.status, 403);
+
+  // Admin can apply contribution to artwork
+  const applyRes = await fetch(`${baseUrl}/api/contributions/${claim.id}/apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Admin-Token': 'test-admin-secret' },
+  });
+  assert.equal(applyRes.status, 200);
+  const applied = await applyRes.json();
+  assert.equal(applied.artwork.year, '1901');
+  assert.ok(applied.artwork.history.some((h) => h.event === 'claim_applied'));
+
+  // User activity & stats
+  const activityRes = await fetch(`${baseUrl}/api/auth/me/activity`, {
+    headers: { Cookie: refreshedCookie },
+  });
+  assert.equal(activityRes.status, 200);
+  const activity = await activityRes.json();
+  assert.equal(activity.artworks.length, 1);
+  assert.equal(activity.contributions.length, 1);
+
+  const statsRes = await fetch(`${baseUrl}/api/stats`);
+  assert.equal(statsRes.status, 200);
+  const stats = await statsRes.json();
+  assert.ok(stats.artworks >= 4);
+
+  // Author can delete an unreviewed contribution
+  const tempClaimRes = await fetch(`${baseUrl}/api/contributions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: refreshedCookie },
+    body: JSON.stringify({
+      artworkId: art.id,
+      field: 'medium',
+      value: 'Oil on linen',
+      source: 'https://museum.example/medium-note',
+    }),
+  });
+  const { item: tempClaim } = await tempClaimRes.json();
+  const selfDel = await fetch(`${baseUrl}/api/contributions/${tempClaim.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: refreshedCookie },
+  });
+  assert.equal(selfDel.status, 200);
+
+  // Admin can delete artwork (and remaining contributions)
+  const delArt = await fetch(`${baseUrl}/api/artworks/${art.id}`, {
+    method: 'DELETE',
+    headers: { 'X-Admin-Token': 'test-admin-secret' },
+  });
+  assert.equal(delArt.status, 200);
+
+  const getDeleted = await fetch(`${baseUrl}/api/artworks/${art.id}`);
+  assert.equal(getDeleted.status, 404);
+  void adminCookie;
+});

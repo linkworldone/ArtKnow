@@ -182,3 +182,20 @@ def search(body: dict, x_internal_token: str | None = Header(default=None)):
 
     items = sorted(best_by_artwork.values(), key=lambda x: x['similarity'], reverse=True)[:5]
     return {'items': items, 'total': len(items), 'model': 'OpenCLIP ViT-B-32'}
+
+
+@app.post('/delete')
+def delete_artwork_vectors(body: dict, x_internal_token: str | None = Header(default=None)):
+    verify_token(x_internal_token)
+    artwork_id = body.get('artworkId')
+    if not artwork_id:
+        raise HTTPException(400, 'artworkId is required')
+    client.delete(
+        collection_name=COLLECTION,
+        points_selector=models.FilterSelector(
+            filter=models.Filter(
+                must=[models.FieldCondition(key='artworkId', match=models.MatchValue(value=artwork_id))]
+            )
+        ),
+    )
+    return {'artworkId': artwork_id, 'deleted': True}
