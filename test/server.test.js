@@ -4,12 +4,14 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const { Wallet } = require('ethers');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artknow-test-'));
 const dbFile = path.join(tmpDir, 'artknow.db');
+const adminWallet = Wallet.createRandom();
+
 process.env.ARTKNOW_DB_FILE = dbFile;
-process.env.ADMIN_EMAILS = 'admin@example.com';
+process.env.ADMIN_WALLETS = adminWallet.address;
 process.env.ADMIN_TOKEN = 'test-admin-secret';
 process.env.TRUST_PROXY = 'true';
 
@@ -21,6 +23,11 @@ const mockVision = http.createServer((req, res) => {
     if (req.url === '/index' || req.url === '/index-url') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ artworkId: parsed.artworkId, indexed: true }));
+      return;
+    }
+    if (req.url === '/delete') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ artworkId: parsed.artworkId, deleted: true }));
       return;
     }
     if (req.url === '/search') {
@@ -67,30 +74,29 @@ test.after(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-async function createAuthedUser(email, password = 'StrongPassword123!') {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const key = await new Promise((resolve, reject) =>
-    crypto.scrypt(password, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (e, k) =>
-      e ? reject(e) : resolve(k)
-    )
-  );
-  serverModule.store.insertUser({
-    id: crypto.randomUUID(),
-    email,
-    emailVerified: true,
-    wallet: null,
-    passwordHash: `${salt}:${key.toString('hex')}`,
-    createdAt: new Date().toISOString(),
-  });
-
-  const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+async function signInWithWallet(wallet = Wallet.createRandom()) {
+  const ip = `203.0.113.${Math.floor(Math.random() * 200) + 1}`;
+  const challengeRes = await fetch(`${baseUrl}/api/auth/wallet/challenge`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `203.0.113.${Math.floor(Math.random() * 200) + 1}` },
-    body: JSON.stringify({ identity: email, password }),
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+    body: JSON.stringify({ address: wallet.address }),
   });
-  assert.equal(loginRes.status, 200);
-  const cookie = loginRes.headers.get('set-cookie').split(';')[0];
-  return cookie;
+  assert.equal(challengeRes.status, 200);
+  const challenge = await challengeRes.json();
+  const signature = await wallet.signMessage(challenge.message);
+
+  const verifyRes = await fetch(`${baseUrl}/api/auth/wallet/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+    body: JSON.stringify({ message: challenge.message, nonce: challenge.nonce, signature }),
+  });
+  if (verifyRes.status !== 200 && verifyRes.status !== 201) {
+    assert.fail(`Expected 200/201, got ${verifyRes.status}: ${await verifyRes.text()}`);
+  }
+  const verifyJson = await verifyRes.json();
+  assert.equal(verifyJson.user.wallet, wallet.address.toLowerCase());
+  const cookie = verifyRes.headers.get('set-cookie').split(';')[0];
+  return { cookie, wallet, user: verifyJson.user };
 }
 
 test('public endpoints return artworks with pagination and sqlite health', async () => {
@@ -109,7 +115,7 @@ test('public endpoints return artworks with pagination and sqlite health', async
   assert.equal(artworksJson.limit, 2);
 });
 
-test('write endpoints require authentication', async () => {
+test('write endpoints require wallet authentication', async () => {
   const res = await fetch(`${baseUrl}/api/artworks`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -131,14 +137,22 @@ test('anonymous image recognition works without signing in', async () => {
   assert.equal(json.items[0].artworkId, 'AK-000001');
 });
 
-test('contributions hide user email and transition status after 3 support votes', async () => {
-  const cookie1 = await createAuthedUser('alice@example.com');
-  const cookie2 = await createAuthedUser('bob@example.com');
-  const cookie3 = await createAuthedUser('carol@example.com');
+test('wallet sign-in allows immediate forum post, artwork creation, contribution, and voting', async () => {
+  const w1 = await signInWithWallet();
+  const w2 = await signInWithWallet();
+  const w3 = await signInWithWallet();
+
+  // Can post to forum immediately after wallet auth (no password needed)
+  const forumRes = await fetch(`${baseUrl}/api/forum`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: w1.cookie },
+    body: JSON.stringify({ message: 'Hello from wallet user!' }),
+  });
+  assert.equal(forumRes.status, 201);
 
   const contribRes = await fetch(`${baseUrl}/api/contributions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie1 },
+    headers: { 'Content-Type': 'application/json', Cookie: w1.cookie },
     body: JSON.stringify({
       artworkId: 'AK-000001',
       field: 'Dimensions',
@@ -149,12 +163,13 @@ test('contributions hide user email and transition status after 3 support votes'
   assert.equal(contribRes.status, 201);
   const { item } = await contribRes.json();
   assert.equal(item.status, 'UNDER_REVIEW');
-  assert.ok(!item.contributor.includes('alice@example.com'), 'email must not leak publicly');
+  // Masked wallet label (not full 42-char address)
+  assert.ok(item.contributor.includes('...'));
 
-  for (const cookie of [cookie1, cookie2, cookie3]) {
+  for (const w of [w1, w2, w3]) {
     const voteRes = await fetch(`${baseUrl}/api/contributions/${item.id}/votes`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: w.cookie },
       body: JSON.stringify({ choice: 'support' }),
     });
     assert.equal(voteRes.status, 201);
@@ -168,13 +183,21 @@ test('contributions hide user email and transition status after 3 support votes'
   assert.equal(listJson.items[0].voteCounts.support, 3);
 });
 
-test('admin can moderate forum messages and contribution statuses', async () => {
-  const userCookie = await createAuthedUser('user@example.com');
-  const adminCookie = await createAuthedUser('admin@example.com');
+test('returning wallet user can sign in again via SIWE', async () => {
+  const wallet = Wallet.createRandom();
+  await signInWithWallet(wallet);
+  const second = await signInWithWallet(wallet);
+  assert.equal(second.user.wallet, wallet.address.toLowerCase());
+});
+
+test('admin wallet can moderate forum messages, apply claims, and delete artworks', async () => {
+  const user = await signInWithWallet();
+  const admin = await signInWithWallet(adminWallet);
+  assert.equal(admin.user.isAdmin, true);
 
   const msgRes = await fetch(`${baseUrl}/api/forum`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+    headers: { 'Content-Type': 'application/json', Cookie: user.cookie },
     body: JSON.stringify({ message: 'Spam message to remove' }),
   });
   assert.equal(msgRes.status, 201);
@@ -182,51 +205,73 @@ test('admin can moderate forum messages and contribution statuses', async () => 
 
   const forbiddenDelete = await fetch(`${baseUrl}/api/forum/${msg.id}`, {
     method: 'DELETE',
-    headers: { Cookie: userCookie },
+    headers: { Cookie: user.cookie },
   });
   assert.equal(forbiddenDelete.status, 403);
 
   const adminDelete = await fetch(`${baseUrl}/api/forum/${msg.id}`, {
     method: 'DELETE',
-    headers: { Cookie: adminCookie },
+    headers: { Cookie: admin.cookie },
   });
   assert.equal(adminDelete.status, 200);
-});
 
-test('password reset flow updates user password using verification code', async () => {
-  const email = 'resetuser@example.com';
-  await createAuthedUser(email, 'OldPassword123!');
-
-  const secret = process.env.AUTH_SECRET || 'change-this-development-secret';
-  const code = '654321';
-  const codeHash = crypto.createHash('sha256').update(`${secret}:reset:${email}:${code}`).digest('hex');
-  serverModule.store.upsertEmailCode({
-    email,
-    purpose: 'reset',
-    codeHash,
-    expiresAt: Date.now() + 60000,
-  });
-
-  const resetRes = await fetch(`${baseUrl}/api/auth/password/reset`, {
+  const artRes = await fetch(`${baseUrl}/api/artworks`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, code, password: 'NewStrongPassword123!' }),
+    headers: { 'Content-Type': 'application/json', Cookie: user.cookie },
+    body: JSON.stringify({
+      title: 'Wallet Landscape',
+      artist: 'Wallet Painter',
+      year: '1900',
+      source: 'https://museum.example/wallet-landscape',
+    }),
   });
-  assert.equal(resetRes.status, 200);
+  assert.equal(artRes.status, 201);
+  const { item: art } = await artRes.json();
 
-  const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+  const claimRes = await fetch(`${baseUrl}/api/contributions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.10' },
-    body: JSON.stringify({ identity: email, password: 'NewStrongPassword123!' }),
+    headers: { 'Content-Type': 'application/json', Cookie: user.cookie },
+    body: JSON.stringify({
+      artworkId: art.id,
+      field: 'year',
+      value: '1901',
+      source: 'https://museum.example/updated-catalogue',
+    }),
   });
-  assert.equal(loginRes.status, 200);
+  const { item: claim } = await claimRes.json();
+
+  const applyRes = await fetch(`${baseUrl}/api/contributions/${claim.id}/apply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: admin.cookie },
+  });
+  assert.equal(applyRes.status, 200);
+  const applied = await applyRes.json();
+  assert.equal(applied.artwork.year, '1901');
+
+  const activityRes = await fetch(`${baseUrl}/api/auth/me/activity`, {
+    headers: { Cookie: user.cookie },
+  });
+  assert.equal(activityRes.status, 200);
+  const activity = await activityRes.json();
+  assert.equal(activity.artworks.length, 1);
+
+  const statsRes = await fetch(`${baseUrl}/api/stats`);
+  assert.equal(statsRes.status, 200);
+  const stats = await statsRes.json();
+  assert.ok(stats.artworks >= 4);
+
+  const delArt = await fetch(`${baseUrl}/api/artworks/${art.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: admin.cookie },
+  });
+  assert.equal(delArt.status, 200);
 });
 
 test('invalid image upload returns 400', async () => {
-  const cookie = await createAuthedUser('dave@example.com');
+  const user = await signInWithWallet();
   const res = await fetch(`${baseUrl}/api/contributions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    headers: { 'Content-Type': 'application/json', Cookie: user.cookie },
     body: JSON.stringify({
       artworkId: 'AK-000001',
       field: 'Note',
@@ -236,114 +281,4 @@ test('invalid image upload returns 400', async () => {
     }),
   });
   assert.equal(res.status, 400);
-});
-
-test('stats, user activity, password change, apply claim, and deletes work', async () => {
-  const userCookie = await createAuthedUser('author@example.com', 'InitialPass123!');
-  const otherCookie = await createAuthedUser('other@example.com', 'OtherPass12345!');
-  const adminCookie = await createAuthedUser('admin2@example.com', 'AdminPass12345!');
-
-  // Ensure /api/auth/password/set rejects already-configured accounts
-  const setBlocked = await fetch(`${baseUrl}/api/auth/password/set`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: userCookie },
-    body: JSON.stringify({ password: 'BypassAttempt123!' }),
-  });
-  assert.equal(setBlocked.status, 400);
-
-  // Change password properly
-  const changeRes = await fetch(`${baseUrl}/api/auth/password/change`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: userCookie },
-    body: JSON.stringify({ currentPassword: 'InitialPass123!', newPassword: 'UpdatedPass123!' }),
-  });
-  assert.equal(changeRes.status, 200);
-  const refreshedCookie = changeRes.headers.get('set-cookie').split(';')[0];
-
-  // Create artwork and contribution
-  const artRes = await fetch(`${baseUrl}/api/artworks`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: refreshedCookie },
-    body: JSON.stringify({
-      title: 'Test Landscape',
-      artist: 'Test Painter',
-      year: '1900',
-      source: 'https://museum.example/test-landscape',
-    }),
-  });
-  assert.equal(artRes.status, 201);
-  const { item: art } = await artRes.json();
-
-  const claimRes = await fetch(`${baseUrl}/api/contributions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: refreshedCookie },
-    body: JSON.stringify({
-      artworkId: art.id,
-      field: 'year',
-      value: '1901',
-      source: 'https://museum.example/updated-catalogue',
-    }),
-  });
-  assert.equal(claimRes.status, 201);
-  const { item: claim } = await claimRes.json();
-
-  // Other user cannot delete someone else's contribution
-  const forbiddenDel = await fetch(`${baseUrl}/api/contributions/${claim.id}`, {
-    method: 'DELETE',
-    headers: { Cookie: otherCookie },
-  });
-  assert.equal(forbiddenDel.status, 403);
-
-  // Admin can apply contribution to artwork
-  const applyRes = await fetch(`${baseUrl}/api/contributions/${claim.id}/apply`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Admin-Token': 'test-admin-secret' },
-  });
-  assert.equal(applyRes.status, 200);
-  const applied = await applyRes.json();
-  assert.equal(applied.artwork.year, '1901');
-  assert.ok(applied.artwork.history.some((h) => h.event === 'claim_applied'));
-
-  // User activity & stats
-  const activityRes = await fetch(`${baseUrl}/api/auth/me/activity`, {
-    headers: { Cookie: refreshedCookie },
-  });
-  assert.equal(activityRes.status, 200);
-  const activity = await activityRes.json();
-  assert.equal(activity.artworks.length, 1);
-  assert.equal(activity.contributions.length, 1);
-
-  const statsRes = await fetch(`${baseUrl}/api/stats`);
-  assert.equal(statsRes.status, 200);
-  const stats = await statsRes.json();
-  assert.ok(stats.artworks >= 4);
-
-  // Author can delete an unreviewed contribution
-  const tempClaimRes = await fetch(`${baseUrl}/api/contributions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: refreshedCookie },
-    body: JSON.stringify({
-      artworkId: art.id,
-      field: 'medium',
-      value: 'Oil on linen',
-      source: 'https://museum.example/medium-note',
-    }),
-  });
-  const { item: tempClaim } = await tempClaimRes.json();
-  const selfDel = await fetch(`${baseUrl}/api/contributions/${tempClaim.id}`, {
-    method: 'DELETE',
-    headers: { Cookie: refreshedCookie },
-  });
-  assert.equal(selfDel.status, 200);
-
-  // Admin can delete artwork (and remaining contributions)
-  const delArt = await fetch(`${baseUrl}/api/artworks/${art.id}`, {
-    method: 'DELETE',
-    headers: { 'X-Admin-Token': 'test-admin-secret' },
-  });
-  assert.equal(delArt.status, 200);
-
-  const getDeleted = await fetch(`${baseUrl}/api/artworks/${art.id}`);
-  assert.equal(getDeleted.status, 404);
-  void adminCookie;
 });

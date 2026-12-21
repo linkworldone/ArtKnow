@@ -35,18 +35,6 @@ class HttpError extends Error {
   }
 }
 
-function getAuthSecret() {
-  if (process.env.AUTH_SECRET) return process.env.AUTH_SECRET;
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('AUTH_SECRET must be set in production');
-  }
-  return 'change-this-development-secret';
-}
-
-if (process.env.NODE_ENV === 'production' && !process.env.AUTH_SECRET) {
-  throw new Error('AUTH_SECRET must be set when NODE_ENV=production');
-}
-
 const store = createStore(DB_FILE, LEGACY_DATA_FILE);
 const limits = new Map();
 let catalogIndexed = false;
@@ -167,26 +155,18 @@ function currentSession(req) {
 }
 
 function isAdminUser(user) {
-  if (!user) return false;
-  const adminEmails = (process.env.ADMIN_EMAILS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+  if (!user || !user.wallet) return false;
   const adminWallets = (process.env.ADMIN_WALLETS || '')
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
-  if (user.email && adminEmails.includes(user.email.toLowerCase())) return true;
-  if (user.wallet && adminWallets.includes(user.wallet.toLowerCase())) return true;
-  return false;
+  return adminWallets.includes(user.wallet.toLowerCase());
 }
 
 function safeUser(user) {
   return {
     id: user.id,
-    email: user.email || null,
     wallet: user.wallet || null,
-    needsPassword: !user.passwordHash,
     isAdmin: isAdminUser(user),
   };
 }
@@ -203,14 +183,7 @@ function publicContributorLabel(user, preferredName) {
 function authRequired(req, res) {
   const sessionInfo = currentSession(req);
   if (!sessionInfo) {
-    send(res, 401, { error: 'Please register or sign in', code: 'AUTH_REQUIRED' });
-    return null;
-  }
-  if (!sessionInfo.user.passwordHash || sessionInfo.session.needsPassword) {
-    send(res, 403, {
-      error: 'Set a password before contributing or voting',
-      code: 'PASSWORD_SETUP_REQUIRED',
-    });
+    send(res, 401, { error: 'Please connect and sign with your wallet first', code: 'AUTH_REQUIRED' });
     return null;
   }
   return sessionInfo.user;
@@ -240,41 +213,6 @@ function originAllowed(req) {
   }
 }
 
-function passwordHash(password) {
-  return new Promise((resolve, reject) => {
-    const salt = crypto.randomBytes(16).toString('hex');
-    crypto.scrypt(
-      password,
-      salt,
-      64,
-      { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 },
-      (err, key) => (err ? reject(err) : resolve(`${salt}:${key.toString('hex')}`))
-    );
-  });
-}
-
-function passwordMatches(password, stored) {
-  return new Promise((resolve, reject) => {
-    const [salt, hex] = String(stored || '').split(':');
-    if (!salt || !hex) return resolve(false);
-    crypto.scrypt(
-      password,
-      salt,
-      64,
-      { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 },
-      (err, key) => {
-        if (err) return reject(err);
-        const expected = Buffer.from(hex, 'hex');
-        resolve(expected.length === key.length && crypto.timingSafeEqual(expected, key));
-      }
-    );
-  });
-}
-
-function validPassword(s) {
-  return typeof s === 'string' && s.length >= 12 && s.length <= 128;
-}
-
 function storeImage(data) {
   if (!data) return '';
   const match = String(data).match(/^data:image\/(png|jpeg|webp);base64,/i);
@@ -290,28 +228,6 @@ function storeImage(data) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   fs.writeFileSync(path.join(UPLOADS_DIR, name), raw);
   return `/uploads/${name}`;
-}
-
-async function sendVerificationEmail(email, subject, text) {
-  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) {
-    throw new HttpError(
-      503,
-      'Email verification is not configured. Set SMTP_HOST, SMTP_USER, SMTP_PASS, and SMTP_FROM.'
-    );
-  }
-  const nodemailer = require('nodemailer');
-  const transport = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === 'true',
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-  });
-  await transport.sendMail({
-    from: process.env.SMTP_FROM || process.env.SMTP_USER,
-    to: email,
-    subject,
-    text,
-  });
 }
 
 function visionHeaders() {
@@ -518,188 +434,6 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { user: s ? safeUser(s.user) : null });
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/auth/email/code') {
-      const b = await readJsonBody(req);
-      const email = clean(b.email, 254).toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return send(res, 400, { error: 'Enter a valid email address' });
-      }
-      if (store.getUserByEmail(email)) {
-        return send(res, 409, { error: 'An account already uses this email. Sign in instead.' });
-      }
-      const ip = clientIp(req);
-      if (isLimited(`email-ip:${ip}`, 5, 10 * 60 * 1000) || isLimited(`email:${email}`, 3, 10 * 60 * 1000)) {
-        return send(res, 429, { error: 'Too many verification requests. Try again later.' });
-      }
-      const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-      const secret = getAuthSecret();
-      await sendVerificationEmail(
-        email,
-        'Your ArtKnow verification code',
-        `Your ArtKnow registration code is ${code}. It expires in 10 minutes. If you did not request it, ignore this email.`
-      );
-      store.upsertEmailCode({
-        email,
-        purpose: 'register',
-        codeHash: sha256(`${secret}:register:${email}:${code}`),
-        expiresAt: Date.now() + 10 * 60 * 1000,
-      });
-      return send(res, 200, {
-        sent: true,
-        message: 'If the address can register, a verification code has been sent.',
-      });
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/auth/email/register') {
-      const b = await readJsonBody(req);
-      const email = clean(b.email, 254).toLowerCase();
-      const code = clean(b.code, 6);
-      const password = b.password;
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^[0-9]{6}$/.test(code) || !validPassword(password)) {
-        return send(res, 400, {
-          error: 'Enter a valid email, 6-digit code, and password of at least 12 characters',
-        });
-      }
-      if (store.getUserByEmail(email)) {
-        return send(res, 409, { error: 'An account already uses this email' });
-      }
-      const entry = store.getEmailCode(email, 'register');
-      if (!entry || entry.expiresAt < Date.now() || entry.attempts >= 5) {
-        return send(res, 400, { error: 'The verification code is invalid or expired' });
-      }
-      store.incrementEmailCodeAttempts(email, 'register');
-      const expected = sha256(`${getAuthSecret()}:register:${email}:${code}`);
-      if (entry.codeHash !== expected) {
-        return send(res, 400, { error: 'The verification code is invalid or expired' });
-      }
-      store.deleteEmailCode(email, 'register');
-      const user = {
-        id: crypto.randomUUID(),
-        email,
-        emailVerified: true,
-        wallet: null,
-        passwordHash: await passwordHash(password),
-        createdAt: new Date().toISOString(),
-      };
-      store.insertUser(user);
-      setSession(res, user);
-      return send(res, 201, { user: safeUser(user) });
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/auth/password/reset/code') {
-      const b = await readJsonBody(req);
-      const email = clean(b.email, 254).toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        return send(res, 400, { error: 'Enter a valid email address' });
-      }
-      const ip = clientIp(req);
-      if (isLimited(`reset-ip:${ip}`, 5, 10 * 60 * 1000) || isLimited(`reset:${email}`, 3, 10 * 60 * 1000)) {
-        return send(res, 429, { error: 'Too many reset requests. Try again later.' });
-      }
-      const existingUser = store.getUserByEmail(email);
-      if (existingUser) {
-        const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-        const secret = getAuthSecret();
-        await sendVerificationEmail(
-          email,
-          'ArtKnow password reset code',
-          `Your ArtKnow password reset code is ${code}. It expires in 10 minutes. If you did not request it, ignore this email.`
-        );
-        store.upsertEmailCode({
-          email,
-          purpose: 'reset',
-          codeHash: sha256(`${secret}:reset:${email}:${code}`),
-          expiresAt: Date.now() + 10 * 60 * 1000,
-        });
-      }
-      return send(res, 200, {
-        sent: true,
-        message: 'If an account exists for that email, a reset code has been sent.',
-      });
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/auth/password/reset') {
-      const b = await readJsonBody(req);
-      const email = clean(b.email, 254).toLowerCase();
-      const code = clean(b.code, 6);
-      const password = b.password;
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^[0-9]{6}$/.test(code) || !validPassword(password)) {
-        return send(res, 400, {
-          error: 'Enter a valid email, 6-digit code, and password of at least 12 characters',
-        });
-      }
-      const entry = store.getEmailCode(email, 'reset');
-      if (!entry || entry.expiresAt < Date.now() || entry.attempts >= 5) {
-        return send(res, 400, { error: 'The reset code is invalid or expired' });
-      }
-      store.incrementEmailCodeAttempts(email, 'reset');
-      const expected = sha256(`${getAuthSecret()}:reset:${email}:${code}`);
-      if (entry.codeHash !== expected) {
-        return send(res, 400, { error: 'The reset code is invalid or expired' });
-      }
-      const user = store.getUserByEmail(email);
-      if (!user) {
-        return send(res, 400, { error: 'The reset code is invalid or expired' });
-      }
-      store.deleteEmailCode(email, 'reset');
-      store.updateUserPassword(user.id, await passwordHash(password));
-      store.deleteUserSessions(user.id);
-      setSession(res, store.getUserById(user.id));
-      return send(res, 200, { user: safeUser(store.getUserById(user.id)) });
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/auth/login') {
-      const b = await readJsonBody(req);
-      const identity = clean(b.identity, 254);
-      const password = b.password;
-      if (!identity || typeof password !== 'string') {
-        return send(res, 400, { error: 'Enter your email or wallet address and password' });
-      }
-      const ip = clientIp(req);
-      if (isLimited(`login:${ip}`, 12, 10 * 60 * 1000)) {
-        return send(res, 429, { error: 'Too many sign-in attempts. Try again later.' });
-      }
-      const user = identity.includes('@')
-        ? store.getUserByEmail(identity.toLowerCase())
-        : store.getUserByWallet(identity);
-      if (!user || !(await passwordMatches(password, user.passwordHash))) {
-        return send(res, 401, { error: 'Email/wallet or password is incorrect' });
-      }
-      setSession(res, user);
-      return send(res, 200, { user: safeUser(user) });
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/auth/password/set') {
-      const s = currentSession(req);
-      if (!s) return send(res, 401, { error: 'Register or sign in first' });
-      if (s.user.passwordHash && !s.session.needsPassword) {
-        return send(res, 400, { error: 'Password is already set. Use /api/auth/password/change instead.' });
-      }
-      const b = await readJsonBody(req);
-      if (!validPassword(b.password)) {
-        return send(res, 400, { error: 'Password must contain 12 to 128 characters' });
-      }
-      store.updateUserPassword(s.user.id, await passwordHash(b.password));
-      store.clearSessionNeedsPassword(s.session.tokenHash);
-      return send(res, 200, { user: safeUser(store.getUserById(s.user.id)) });
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/auth/password/change') {
-      const user = authRequired(req, res);
-      if (!user) return;
-      const b = await readJsonBody(req);
-      if (typeof b.currentPassword !== 'string' || !(await passwordMatches(b.currentPassword, user.passwordHash))) {
-        return send(res, 401, { error: 'Current password is incorrect' });
-      }
-      if (!validPassword(b.newPassword)) {
-        return send(res, 400, { error: 'New password must contain 12 to 128 characters' });
-      }
-      store.updateUserPassword(user.id, await passwordHash(b.newPassword));
-      const updatedUser = store.getUserById(user.id);
-      setSession(res, updatedUser);
-      return send(res, 200, { user: safeUser(updatedUser) });
-    }
-
     if (req.method === 'GET' && url.pathname === '/api/auth/me/activity') {
       const user = authRequired(req, res);
       if (!user) return;
@@ -753,8 +487,12 @@ const server = http.createServer(async (req, res) => {
         const parsed = new SiweMessage(message);
         const domain = clean(process.env.ARTKNOW_DOMAIN || req.headers.host, 255);
         const scheme = process.env.NODE_ENV === 'production' ? 'https' : 'http';
-        const verified = await parsed.verify({ signature, nonce, domain, scheme });
-        if (!verified.success || parsed.address.toLowerCase() !== challenge.address) {
+        const verified = await parsed.verify({ signature, nonce, domain });
+        if (
+          !verified.success ||
+          parsed.address.toLowerCase() !== challenge.address ||
+          !String(parsed.uri || '').startsWith(`${scheme}://${domain}`)
+        ) {
           return send(res, 401, { error: 'Wallet signature could not be verified' });
         }
       } catch {
@@ -763,9 +501,8 @@ const server = http.createServer(async (req, res) => {
 
       const existing = store.getUserByWallet(challenge.address);
       if (existing) {
-        const needsPassword = !existing.passwordHash;
-        setSession(res, existing, needsPassword);
-        return send(res, 200, { user: safeUser(existing), needsPassword });
+        setSession(res, existing, false);
+        return send(res, 200, { user: safeUser(existing) });
       }
 
       const user = {
@@ -777,8 +514,8 @@ const server = http.createServer(async (req, res) => {
         createdAt: new Date().toISOString(),
       };
       store.insertUser(user);
-      setSession(res, user, true);
-      return send(res, 201, { user: safeUser(user), needsPassword: true });
+      setSession(res, user, false);
+      return send(res, 201, { user: safeUser(user) });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
@@ -804,17 +541,10 @@ const server = http.createServer(async (req, res) => {
         baseUrl: 'Same origin as the ArtKnow web app',
         authentication: 'No API key required for current public read endpoints or image search',
         endpoints: [
-          { method: 'GET', path: '/api/auth/me', description: 'Current signed-in account' },
+          { method: 'GET', path: '/api/auth/me', description: 'Current signed-in wallet account' },
           { method: 'GET', path: '/api/auth/me/activity', description: 'Current signed-in user artworks, contributions, and votes' },
-          { method: 'POST', path: '/api/auth/email/code', description: 'Send a registration code using configured SMTP' },
-          { method: 'POST', path: '/api/auth/email/register', description: 'Verify email code and create password account' },
-          { method: 'POST', path: '/api/auth/password/reset/code', description: 'Send a password reset code to registered email' },
-          { method: 'POST', path: '/api/auth/password/reset', description: 'Reset password using email verification code' },
-          { method: 'POST', path: '/api/auth/password/change', description: 'Change password with current password' },
-          { method: 'POST', path: '/api/auth/wallet/challenge', description: 'Create a one-time SIWE wallet challenge for registration or sign-in' },
-          { method: 'POST', path: '/api/auth/wallet/verify', description: 'Verify SIWE signature and sign in or create wallet account' },
-          { method: 'POST', path: '/api/auth/login', description: 'Sign in with email or wallet and password' },
-          { method: 'POST', path: '/api/auth/password/set', description: 'Set the initial password after wallet registration' },
+          { method: 'POST', path: '/api/auth/wallet/challenge', description: 'Create a one-time SIWE wallet challenge' },
+          { method: 'POST', path: '/api/auth/wallet/verify', description: 'Verify SIWE signature and sign in immediately' },
           { method: 'POST', path: '/api/auth/logout', description: 'End the current session' },
           { method: 'GET', path: '/api/health', description: 'Service status' },
           { method: 'GET', path: '/api/stats', description: 'Public catalog and community statistics' },

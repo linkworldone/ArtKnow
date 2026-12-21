@@ -86,7 +86,7 @@
       <a href="#about" data-zh="联系我们" data-en="Contact">联系我们</a>
     </nav>
     <div class="header-actions">
-      <button class="chip" id="authButton" data-zh="注册 / 登录" data-en="Register / Sign in" onclick="authButtonAction()">注册 / 登录</button>
+      <button class="chip" id="authButton" data-zh="连接钱包" data-en="Connect wallet" onclick="authButtonAction()">连接钱包</button>
       <button class="chip" id="langBtn" onclick="toggleLanguage()">EN</button>
     </div>
   </header>
@@ -274,11 +274,10 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
     function updateAuthButton() {
       const b = document.querySelector('#authButton');
       if (!b) return;
-      if (currentUser) {
-        const label = currentUser.email || currentUser.wallet || 'Account';
-        b.textContent = t('账户：', 'Account: ') + label.slice(0, 24);
+      if (currentUser && currentUser.wallet) {
+        b.textContent = `${currentUser.wallet.slice(0, 6)}...${currentUser.wallet.slice(-4)}`;
       } else {
-        b.textContent = t('注册 / 登录', 'Register / Sign in');
+        b.textContent = t('连接钱包', 'Connect wallet');
       }
     }
 
@@ -295,11 +294,7 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
     async function ensureSignedIn() {
       const user = await refreshAuth();
       if (!user) {
-        authDialog('login');
-        return false;
-      }
-      if (user.needsPassword) {
-        authDialog('set-password');
+        authDialog();
         return false;
       }
       return true;
@@ -308,173 +303,35 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
     async function authButtonAction() {
       await refreshAuth();
       if (currentUser) accountDialog();
-      else authDialog('login');
+      else authDialog();
     }
 
     function accountDialog() {
       show(`
-        <p class="eyebrow">${t('账户', 'ACCOUNT')}</p>
-        <h2>${t('已登录', 'Signed in')}</h2>
-        <p>${escapeHtml(currentUser.email || currentUser.wallet || '')}</p>
-        <button class="btn" onclick="logout()">${t('退出登录', 'Sign out')}</button>
+        <p class="eyebrow">${t('钱包账户', 'WALLET ACCOUNT')}</p>
+        <h2>${t('已连接', 'Connected')}</h2>
+        <p style="word-break:break-all">${escapeHtml(currentUser.wallet || '')}</p>
+        <button class="btn" onclick="logout()">${t('断开连接', 'Disconnect')}</button>
       `);
     }
 
-    function authDialog(mode = 'login') {
-      if (mode === 'set-password') {
-        show(`
-          <p class="eyebrow">${t('保护账户', 'SECURE YOUR ACCOUNT')}</p>
-          <h2>${t('设置密码', 'Set a password')}</h2>
-          <p class="muted">${t('钱包验证已完成。请先设置密码，再添加作品、补充知识或投票。', 'Wallet verification is complete. Set a password before contributing or voting.')}</p>
-          <input id="setPassword" type="password" autocomplete="new-password" minlength="12" placeholder="${t('至少 12 个字符', 'At least 12 characters')}">
-          <input id="confirmPassword" type="password" autocomplete="new-password" placeholder="${t('确认密码', 'Confirm password')}" style="margin-top:10px">
-          <div class="auth-actions">
-            <button class="btn" onclick="setAccountPassword()">${t('保存密码', 'Save password')}</button>
-          </div>
-        `);
-        return;
-      }
-      if (mode === 'email-register') {
-        show(`
-          <p class="eyebrow">${t('创建账户', 'CREATE ACCOUNT')}</p>
-          <h2>${t('邮箱注册', 'Register with email')}</h2>
-          <input id="regEmail" type="email" autocomplete="email" placeholder="${t('邮箱地址', 'Email address')}">
-          <div class="auth-actions">
-            <button class="chip" onclick="sendEmailCode()">${t('发送验证码', 'Send verification code')}</button>
-          </div>
-          <input id="regCode" inputmode="numeric" maxlength="6" placeholder="${t('6 位验证码', '6-digit code')}" style="margin-top:10px">
-          <input id="regPassword" type="password" autocomplete="new-password" placeholder="${t('密码（至少 12 个字符）', 'Password (12+ characters)')}" style="margin-top:10px">
-          <div class="auth-actions">
-            <button class="btn" onclick="registerEmail()">${t('创建账户', 'Create account')}</button>
-            <button class="chip" onclick="authDialog('login')">${t('返回登录', 'Back to sign in')}</button>
-          </div>
-        `);
-        return;
-      }
-      if (mode === 'wallet-register') {
-        show(`
-          <p class="eyebrow">${t('钱包认证', 'WALLET AUTHENTICATION')}</p>
-          <h2>${t('钱包签名登录 / 注册', 'Sign in or register with wallet')}</h2>
-          <p class="muted">${t('钱包只需签署一次性 ArtKnow 消息，不会提交链上交易。', 'Your wallet signs a one-time ArtKnow message. No transaction is submitted.')}</p>
-          <button class="btn" onclick="connectWallet()">${t('连接并签名', 'Connect and sign')}</button>
-          <div class="auth-actions">
-            <button class="chip" onclick="authDialog('login')">${t('返回登录', 'Back to sign in')}</button>
-          </div>
-        `);
-        return;
-      }
-      if (mode === 'reset-password') {
-        show(`
-          <p class="eyebrow">${t('找回密码', 'RESET PASSWORD')}</p>
-          <h2>${t('通过邮箱重置密码', 'Reset password via email')}</h2>
-          <input id="resetEmail" type="email" autocomplete="email" placeholder="${t('注册邮箱地址', 'Registered email address')}">
-          <div class="auth-actions">
-            <button class="chip" onclick="sendResetCode()">${t('发送重置验证码', 'Send reset code')}</button>
-          </div>
-          <input id="resetCode" inputmode="numeric" maxlength="6" placeholder="${t('6 位验证码', '6-digit code')}" style="margin-top:10px">
-          <input id="resetNewPassword" type="password" autocomplete="new-password" placeholder="${t('新密码（至少 12 个字符）', 'New password (12+ characters)')}" style="margin-top:10px">
-          <div class="auth-actions">
-            <button class="btn" onclick="resetPassword()">${t('重置密码', 'Reset password')}</button>
-            <button class="chip" onclick="authDialog('login')">${t('返回登录', 'Back to sign in')}</button>
-          </div>
-        `);
-        return;
-      }
+    function authDialog() {
       show(`
-        <p class="eyebrow">${t('会员登录', 'MEMBER ACCESS')}</p>
-        <h2>${t('登录 ArtKnow', 'Sign in to ArtKnow')}</h2>
-        <input id="loginIdentity" autocomplete="username" placeholder="${t('邮箱或钱包地址', 'Email or wallet address')}">
-        <input id="loginPassword" type="password" autocomplete="current-password" placeholder="${t('密码', 'Password')}" style="margin-top:10px">
+        <p class="eyebrow">${t('钱包登录', 'WALLET SIGN-IN')}</p>
+        <h2>${t('连接并授权钱包', 'Connect & sign with wallet')}</h2>
+        <p class="muted">${t('使用以太坊钱包签署一次性 ArtKnow 登录消息（不消耗 Gas，不提交链上交易）。授权后即可发布留言、添加作品与参与贡献。', 'Sign a one-time ArtKnow message with your Ethereum wallet (no gas, no on-chain transaction). Once signed in, you can post, add artworks, and contribute.')}</p>
         <div class="auth-actions">
-          <button class="btn" onclick="loginAccount()">${t('登录', 'Sign in')}</button>
-          <button class="chip" onclick="authDialog('email-register')">${t('邮箱验证码注册', 'Register with email code')}</button>
-          <button class="chip" onclick="authDialog('wallet-register')">${t('钱包登录 / 注册', 'Wallet sign-in / register')}</button>
-          <button class="chip" onclick="authDialog('reset-password')">${t('忘记密码', 'Forgot password')}</button>
+          <button class="btn" id="walletConnectBtn" onclick="connectWallet()">${t('连接并授权钱包', 'Connect & sign')}</button>
         </div>
       `);
     }
 
-    async function loginAccount() {
-      try {
-        await api('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({
-            identity: document.querySelector('#loginIdentity').value,
-            password: document.querySelector('#loginPassword').value,
-          }),
-        });
-        await refreshAuth();
-        hide();
-        toast(t('登录成功', 'Signed in'));
-      } catch (e) {
-        toast(e.message);
-      }
-    }
-
-    async function sendEmailCode() {
-      try {
-        await api('/api/auth/email/code', {
-          method: 'POST',
-          body: JSON.stringify({ email: document.querySelector('#regEmail').value }),
-        });
-        toast(t('如果该邮箱可注册，验证码已发送', 'If eligible, a code was sent'));
-      } catch (e) {
-        toast(e.message);
-      }
-    }
-
-    async function sendResetCode() {
-      try {
-        await api('/api/auth/password/reset/code', {
-          method: 'POST',
-          body: JSON.stringify({ email: document.querySelector('#resetEmail').value }),
-        });
-        toast(t('如果该邮箱已注册，重置验证码已发送', 'If registered, a reset code was sent'));
-      } catch (e) {
-        toast(e.message);
-      }
-    }
-
-    async function resetPassword() {
-      try {
-        await api('/api/auth/password/reset', {
-          method: 'POST',
-          body: JSON.stringify({
-            email: document.querySelector('#resetEmail').value,
-            code: document.querySelector('#resetCode').value,
-            password: document.querySelector('#resetNewPassword').value,
-          }),
-        });
-        await refreshAuth();
-        hide();
-        toast(t('密码已重置并登录', 'Password reset and signed in'));
-      } catch (e) {
-        toast(e.message);
-      }
-    }
-
-    async function registerEmail() {
-      try {
-        await api('/api/auth/email/register', {
-          method: 'POST',
-          body: JSON.stringify({
-            email: document.querySelector('#regEmail').value,
-            code: document.querySelector('#regCode').value,
-            password: document.querySelector('#regPassword').value,
-          }),
-        });
-        await refreshAuth();
-        hide();
-        toast(t('注册成功', 'Account created'));
-      } catch (e) {
-        toast(e.message);
-      }
-    }
-
     async function connectWallet() {
+      const btn = document.querySelector('#walletConnectBtn');
+      if (btn) btn.disabled = true;
       try {
         if (!window.ethereum) {
-          throw Error(t('未检测到兼容的钱包', 'No compatible wallet was found'));
+          throw Error(t('未检测到兼容的钱包（如 MetaMask）', 'No compatible wallet (such as MetaMask) was found'));
         }
         const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
         const address = accounts[0];
@@ -492,33 +349,12 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
         });
         currentUser = result.user;
         updateAuthButton();
-        if (result.needsPassword) {
-          authDialog('set-password');
-        } else {
-          hide();
-          toast(t('钱包登录成功', 'Signed in with wallet'));
-        }
-      } catch (e) {
-        toast(e.message);
-      }
-    }
-
-    async function setAccountPassword() {
-      const password = document.querySelector('#setPassword').value;
-      const confirm = document.querySelector('#confirmPassword').value;
-      if (password !== confirm) {
-        return toast(t('两次密码不一致', 'Passwords do not match'));
-      }
-      try {
-        await api('/api/auth/password/set', {
-          method: 'POST',
-          body: JSON.stringify({ password }),
-        });
-        await refreshAuth();
         hide();
-        toast(t('密码已保存，现在可以添加知识和投票。', 'Password saved. You can now contribute and vote.'));
+        toast(t('钱包授权登录成功', 'Signed in with wallet'));
       } catch (e) {
         toast(e.message);
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 

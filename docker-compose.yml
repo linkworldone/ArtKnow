@@ -7,17 +7,9 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       PORT: 3000
-      AUTH_SECRET: ${AUTH_SECRET:-change-me-in-production-at-least-32-bytes}
       ARTKNOW_DOMAIN: ${ARTKNOW_DOMAIN:-localhost:3000}
       TRUST_PROXY: ${TRUST_PROXY:-false}
       ARTKNOW_DB_FILE: /app/data/artknow.db
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_SECURE: ${SMTP_SECURE:-false}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASS: ${SMTP_PASS:-}
-      SMTP_FROM: ${SMTP_FROM:-}
-      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       ADMIN_WALLETS: ${ADMIN_WALLETS:-}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       ARTKNOW_VISION_URL: ${ARTKNOW_VISION_URL:-}

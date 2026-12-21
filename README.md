@@ -7,8 +7,8 @@ Open art knowledge network: bilingual (中文 / EN) artwork discovery, source-ba
 - **Bilingual Catalog & Shareable Links**: Browse and filter artworks (`GET /api/artworks` with `q`, `type`, `page`, `limit`), and link directly to any record via `#artwork-AK-000001`.
 - **Source-Backed Contributions & Voting**: Signed-in users can submit new artworks (`UNVERIFIED`) or sourced field claims (`UNDER_REVIEW`). Community votes (`support`, `oppose`, `insufficient_evidence`) automatically transition contribution status (`COMMUNITY_SUPPORTED` / `DISPUTED`) once thresholds are reached.
 - **SQLite Persistence**: Uses Node.js built-in `node:sqlite` (WAL mode) at `data/artknow.db`, with automatic one-time migration from legacy `data/store.json`.
-- **Accounts & Privacy**: Email registration and password reset via 6-digit SMTP verification codes, plus Ethereum wallet sign-in and registration via SIWE (EIP-4361). Public APIs never expose user emails or full wallet addresses.
-- **Admin Moderation**: Users configured in `ADMIN_EMAILS` / `ADMIN_WALLETS` (or requests with `X-Admin-Token`) can update artwork/contribution statuses and delete forum messages.
+- **Accounts & Privacy**: Passwordless Ethereum wallet authentication via SIWE (EIP-4361). Once a wallet signature is verified, the user can immediately post in the forum, add artworks, submit claims, and vote. Public APIs mask wallet addresses.
+- **Admin Moderation**: Wallet addresses configured in `ADMIN_WALLETS` (or requests with `X-Admin-Token`) can update artwork/contribution statuses, apply verified claims to artworks, and delete forum messages or artworks.
 - **Optional Visual Search**: OpenCLIP `ViT-B-32` + Qdrant cosine similarity search (`POST /api/recognize`) available to all visitors without signing in. Similarity results are discovery candidates only and do not authenticate artworks.
 
 ## Run Locally
@@ -32,11 +32,9 @@ npm test
 
 1. Copy `.env.example` to `.env` and configure production settings:
    - `NODE_ENV=production`
-   - `AUTH_SECRET` (random 32+ byte secret, required in production)
-   - `ARTKNOW_DOMAIN` (public host or `IP:port`)
+   - `ARTKNOW_DOMAIN` (public host or `IP:port`, must match the browser origin for SIWE)
    - `TRUST_PROXY=true` (when running behind Nginx, Caddy, or Cloudflare)
-   - `SMTP_*` (for email registration and password reset)
-   - `ADMIN_EMAILS` / `ADMIN_WALLETS` / `ADMIN_TOKEN` (for moderation)
+   - `ADMIN_WALLETS` / `ADMIN_TOKEN` (for moderation)
 
 2. Start the web service (lightweight, ~100 MB RAM):
 
@@ -69,9 +67,8 @@ First launch downloads OpenCLIP `ViT-B-32` weights (cached in the `hf_cache` vol
 
 ## Accounts and Write Access
 
-- **Email**: Signup and password reset verify a 6-digit code sent via SMTP before accepting a password (12–128 characters).
-- **Wallet (SIWE)**: One-time, 5-minute nonce challenge supports both new wallet registration and returning wallet sign-in. New wallet accounts must set a password before contributing or voting.
-- **Sessions & Rate Limits**: Session cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` in production. Auth and indexing endpoints are rate limited per IP (respecting `X-Forwarded-For` / `X-Real-IP` when `TRUST_PROXY=true`).
+- **Wallet-Only (SIWE / EIP-4361)**: Connect an Ethereum wallet and sign a one-time, 5-minute nonce challenge. No password or email is required—once signed, you can immediately post forum messages, add artworks, submit sourced claims, and vote.
+- **Sessions & Rate Limits**: Session cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` in production. Wallet challenge and indexing endpoints are rate limited per IP (respecting `X-Forwarded-For` / `X-Real-IP` when `TRUST_PROXY=true`).
 
 ## API
 
