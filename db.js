@@ -127,6 +127,16 @@ function createStore(dbFile, legacyJsonFile) {
       UNIQUE(contributionId, userId)
     );
 
+    CREATE TABLE IF NOT EXISTS artwork_votes (
+      artworkId TEXT NOT NULL,
+      userId TEXT NOT NULL,
+      choice TEXT NOT NULL CHECK(choice IN ('support','oppose','insufficient_evidence')),
+      reason TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL,
+      PRIMARY KEY (artworkId, userId)
+    );
+
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
       message TEXT NOT NULL,
@@ -378,7 +388,7 @@ function createStore(dbFile, legacyJsonFile) {
         other: ['其他', 'other', 'Other'],
         '其他': ['其他', 'other', 'Other'],
       };
-      const where = [];
+      const where = ["status != 'QUARANTINED'"];
       const params = [];
       if (type) {
         const group = TYPE_GROUPS[type.toLowerCase()] || TYPE_GROUPS[type];
@@ -409,7 +419,22 @@ function createStore(dbFile, legacyJsonFile) {
     },
 
     getAllArtworksForIndexing() {
-      return sqlite.prepare("SELECT * FROM artworks WHERE image != ''").all().map(mapArtwork);
+      return sqlite.prepare("SELECT * FROM artworks WHERE image != '' AND status != 'QUARANTINED'").all().map(mapArtwork);
+    },
+
+    listReviewCandidates() {
+      return sqlite.prepare("SELECT * FROM artworks WHERE status = 'QUARANTINED' OR id IN (SELECT artworkId FROM artwork_votes WHERE choice = 'oppose') ORDER BY createdAt DESC").all().map(mapArtwork);
+    },
+
+    getArtworkVotes(id) {
+      return sqlite.prepare(`SELECT v.*, u.wallet, u.createdAt AS userCreatedAt
+        FROM artwork_votes v JOIN users u ON u.id = v.userId WHERE v.artworkId = ?`).all(id);
+    },
+
+    insertArtworkVote(v) {
+      return sqlite.prepare(`INSERT OR IGNORE INTO artwork_votes
+        (artworkId,userId,choice,reason,source,createdAt) VALUES (?,?,?,?,?,?)`)
+        .run(v.artworkId,v.userId,v.choice,v.reason,v.source,v.createdAt).changes > 0;
     },
 
     getArtworkById(id) {
@@ -510,6 +535,7 @@ function createStore(dbFile, legacyJsonFile) {
         for (const c of contribs) {
           sqlite.prepare('DELETE FROM votes WHERE contributionId = ?').run(c.id);
         }
+        sqlite.prepare('DELETE FROM artwork_votes WHERE artworkId = ?').run(id);
         sqlite.prepare('DELETE FROM contributions WHERE artworkId = ?').run(id);
         sqlite.prepare('DELETE FROM artworks WHERE id = ?').run(id);
         sqlite.exec('COMMIT');

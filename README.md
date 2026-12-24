@@ -99,3 +99,16 @@ Sample image URLs reference the corresponding Wikimedia Commons files for *The S
 ## Language and Contact
 
 Use the `EN / 中文` control in the header. Contact: `linkworldone@outlook.com`.
+
+
+## Artwork authenticity review / 作品真实性评审
+
+每个作品页面提供支持、质疑和证据不足三种意见。账户对同一作品只能投一票，投稿者不能给自己的作品投票。质疑必须填写理由和来源。投票反映意见，不能代替来源核查或实物鉴定。
+
+默认 REVIEW_MODE=open，所有登录钱包均可参与评审并计入下架门槛。钱包可以批量创建，开放模式无法防止女巫攻击。需要限制自动下架权时，将 REVIEW_MODE 设为 allowlist，由管理员核验评审者身份和利益冲突，将钱包地址填入 REVIEWER_WALLETS（逗号分隔）。此模式下账户注册满 7 天后其票才计入授权评审。
+
+至少 5 个符合当前评审资格的钱包投反对票，且反对票占授权评审支持与反对票总数的 70% 或以上时，系统将作品设为 QUARANTINED，从公开目录和详情页隐藏。证据不足票不计入比例。开放模式下任何登录钱包都可触发门槛，建议管理员持续检查质疑证据。名单模式下普通票无法触发下架。隔离保留记录和历史，管理员可以复核恢复。
+
+管理员使用 GET /api/admin/artwork-review 查看质疑理由、来源和隔离记录。使用管理员钱包会话或 X-Admin-Token 请求头访问。通过 PATCH /api/artworks/{id}/status 提交 JSON {"status":"UNDER_REVIEW"} 或经核查后选用 SOURCE_VERIFIED 等状态恢复展示。恢复前应检查历史评审，必要时调整授权名单。接口仍用于页面交互，首页开发者 API 展示区已移除。
+
+新增接口 POST /api/artworks/{id}/votes 接收 choice、reason、source。choice 为 support、oppose 或 insufficient_evidence。部署前备份 SQLite，启动时会自动创建投票表。生产环境应配置 HTTPS、可信代理和管理员凭据，并定期审查评审名单。

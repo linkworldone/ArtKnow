@@ -81,7 +81,6 @@
     <nav>
       <a href="#discover" data-zh="发现" data-en="Discover">发现</a>
       <a href="#community" data-zh="社区验证" data-en="Community">社区验证</a>
-      <a href="#api" data-zh="开放 API" data-en="Open API">开放 API</a>
       <a href="#forum" data-zh="论坛" data-en="Forum">论坛</a>
       <a href="#about" data-zh="联系我们" data-en="Contact">联系我们</a>
     </nav>
@@ -142,15 +141,7 @@
       <div id="forumList" style="margin-top:18px"></div>
     </section>
 
-    <section id="api" style="margin-top:48px">
-      <div class="eyebrow" data-zh="开发者" data-en="For developers">开发者</div>
-      <h2 class="sect" data-zh="开放 API" data-en="Open API">开放 API</h2>
-      <p class="muted" data-zh="无需密钥即可调用公开艺术品目录。示例：" data-en="The public artwork catalog is available without an API key. Example:">无需密钥即可调用公开艺术品目录。示例：</p>
-      <pre style="white-space:pre-wrap;background:#20221f;color:#e9eee5;padding:18px;border-radius:10px;overflow:auto">GET /api/artworks?q=梵高&amp;type=绘画
-GET /api/artworks/AK-000001
-GET /api/contributions?status=UNDER_REVIEW</pre>
-      <p class="muted"><span data-zh="写入贡献和投票使用 JSON POST。完整接口说明与示例响应见" data-en="Submit contributions and votes with JSON POST requests. Full endpoint details and response examples are in">写入贡献和投票使用 JSON POST。完整接口说明与示例响应见</span> <a href="/api/docs" target="_blank" style="color:#2c5d4b">/api/docs</a></p>
-    </section>
+
   </main>
 
   <footer id="about">
@@ -470,13 +461,12 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
     }
 
     async function detail(id) {
-      let x = data.find((a) => a.id === id);
-      if (!x) {
-        try {
-          x = await api(`/api/artworks/${encodeURIComponent(id)}`);
-        } catch {
-          return;
-        }
+      let x;
+      try {
+        x = await api(`/api/artworks/${encodeURIComponent(id)}`);
+      } catch {
+        toast(t('作品不可用', 'Artwork unavailable'));
+        return;
       }
       activeArtwork = id;
       history.replaceState(null, '', `#artwork-${encodeURIComponent(id)}`);
@@ -503,6 +493,17 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
         <div class="row"><small>${tr('艺术流派')}</small>${escapeHtml(tr(x.movement))}</div>
         <div class="row"><small>${tr('媒介与材料')}</small>${escapeHtml(tr(x.medium))}</div>
         <div class="row"><small>${tr('参考来源')}</small>${escapeHtml(tr(x.source))}</div>
+        <div class="row">
+          <small>${t('作品真实性意见', 'Artwork authenticity opinions')}</small>
+          <p>${t('支持', 'Support')} ${x.authenticity?.counts.support || 0} · ${t('反对', 'Oppose')} ${x.authenticity?.counts.oppose || 0} · ${t('证据不足', 'Insufficient evidence')} ${x.authenticity?.counts.insufficient_evidence || 0}</p>
+          <div class="auth-actions">
+            <button class="chip" onclick="voteArtwork('support')">${t('支持真实性', 'Support authenticity')}</button>
+            <button class="chip" onclick="voteArtwork('oppose')">${t('质疑真实性', 'Question authenticity')}</button>
+            <button class="chip" onclick="voteArtwork('insufficient_evidence')">${t('证据不足', 'Insufficient evidence')}</button>
+          </div>
+          ${(x.authenticity?.evidence || []).map(e => `<p class="muted">${escapeHtml(e.reason)} · ${escapeHtml(e.source)}</p>`).join('')}
+          <small>${t('每个账户限投一票。达到当前评审门槛后作品将暂时隔离，等待管理员复核。', 'One vote per account. Eligible reviewers can trigger temporary quarantine for admin review.')}</small>
+        </div>
         <div class="row"><small>${tr('社区贡献与修订')}</small>${contribHtml}</div>
         <div class="note">${tr('该记录仅作知识发现参考。不同字段可能存在多种观点；社区支持不代表客观事实或真伪鉴定。')}</div>
         <div class="auth-actions">
@@ -510,6 +511,33 @@ GET /api/contributions?status=UNDER_REVIEW</pre>
           <button class="chip" onclick="copyArtworkLink('${escapeHtml(x.id)}')">${t('复制分享链接', 'Copy link')}</button>
         </div>
       `);
+    }
+
+    async function voteArtwork(choice) {
+      const id = activeArtwork;
+      if (!(await ensureSignedIn())) return;
+      let reason = '', source = '';
+      if (choice === 'oppose') {
+        reason = prompt(t('请说明质疑理由', 'Explain your concern')) || '';
+        if (!reason.trim()) return;
+        source = prompt(t('请提供证据链接或书目信息', 'Provide an evidence link or citation')) || '';
+        if (!source.trim()) return;
+      }
+      try {
+        const result = await api(`/api/artworks/${encodeURIComponent(id)}/votes`, {
+          method: 'POST', body: JSON.stringify({ choice, reason, source })
+        });
+        data = data.filter(a => a.id !== id);
+        if (result.item.status === 'QUARANTINED') {
+          toast(t('作品已暂时隔离，等待复核', 'Artwork quarantined for review'));
+          hide();
+          await loadWorks();
+        } else {
+          data.push(result.item);
+          await detail(id);
+          toast(t('意见已记录', 'Vote recorded'));
+        }
+      } catch (e) { toast(e.message); }
     }
 
     async function contribute() {
