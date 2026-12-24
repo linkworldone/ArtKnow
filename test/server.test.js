@@ -341,3 +341,42 @@ test('artwork and contribution with uploaded images are persisted and served via
   assert.equal(detail.contributions.length, 1);
   assert.equal(detail.contributions[0].image, contrib.image);
 });
+
+
+test('artwork votes require evidence and unique accounts; only vetted reviewers quarantine', async () => {
+  const id = 'AK-000001';
+  const voter = await signInWithWallet();
+  async function cast(cookie, body) {
+    return fetch(`${baseUrl}/api/artworks/${id}/votes`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify(body)
+    });
+  }
+  assert.equal((await cast(voter.cookie, { choice: 'oppose' })).status, 400);
+  const opposition = { choice: 'oppose', reason: 'Attribution disputed', source: 'Museum catalogue, entry 12' };
+  assert.equal((await cast(voter.cookie, opposition)).status, 200);
+  assert.equal((await cast(voter.cookie, opposition)).status, 409);
+  const reviewers = Array.from({ length: 5 }, () => Wallet.createRandom());
+  process.env.REVIEW_MODE = 'allowlist';
+  process.env.REVIEWER_WALLETS = reviewers.map(w => w.address).join(',');
+  try {
+    for (const w of reviewers) {
+      serverModule.store.insertUser({ id: require('node:crypto').randomUUID(), wallet: w.address.toLowerCase(),
+        createdAt: new Date(Date.now() - 8 * 86400000).toISOString() });
+      const session = await signInWithWallet(w);
+      const result = await cast(session.cookie, opposition);
+      assert.equal(result.status, 200);
+    }
+    assert.equal((await fetch(`${baseUrl}/api/artworks/${id}`)).status, 404);
+    const catalog = await (await fetch(`${baseUrl}/api/artworks`)).json();
+    assert.ok(!catalog.items.some(a => a.id === id));
+    const queue = await fetch(`${baseUrl}/api/admin/artwork-review`, { headers: { 'X-Admin-Token': 'test-admin-secret' } });
+    assert.equal(queue.status, 200);
+    assert.ok((await queue.json()).items.some(a => a.id === id && a.status === 'QUARANTINED'));
+    const restore = await fetch(`${baseUrl}/api/artworks/${id}/status`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': 'test-admin-secret' },
+      body: JSON.stringify({ status: 'SOURCE_VERIFIED' })
+    });
+    assert.equal(restore.status, 200);
+  } finally { delete process.env.REVIEWER_WALLETS; delete process.env.REVIEW_MODE; }
+});

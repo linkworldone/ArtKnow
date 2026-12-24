@@ -26,6 +26,7 @@ const STATUSES = new Set([
   'DISPUTED',
   'REJECTED',
   'SUPERSEDED',
+  'QUARANTINED',
 ]);
 
 class HttpError extends Error {
@@ -393,6 +394,26 @@ function applyContributionToArtwork(c, actorLabel) {
   return store.getArtworkById(artwork.id);
 }
 
+function trustedReviewer(user) {
+  if (!user?.wallet) return false;
+  if ((process.env.REVIEW_MODE || 'open').toLowerCase() === 'open') return true;
+  const wallets = (process.env.REVIEWER_WALLETS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  const age = Date.now() - Date.parse(user.userCreatedAt || user.createdAt || '');
+  return wallets.includes(user.wallet.toLowerCase()) && age >= 7 * 86400000;
+}
+
+function artworkVoteSummary(a) {
+  const votes = store.getArtworkVotes(a.id).filter(v => v.userId !== a.submittedById);
+  const counts = { support: 0, oppose: 0, insufficient_evidence: 0 };
+  const reviewers = { support: 0, oppose: 0, insufficient_evidence: 0 };
+  for (const v of votes) {
+    counts[v.choice]++;
+    if (trustedReviewer(v)) reviewers[v.choice]++;
+  }
+  return { counts, reviewers, minimumReviewers: 5, oppositionThreshold: 0.7,
+    evidence: votes.filter(v => v.choice === 'oppose').slice(-20).map(v => ({ reason: v.reason, source: v.source })) };
+}
+
 function publicArtwork(a) {
   const { items: contributions } = store.listContributions({ artworkId: a.id, page: 1, limit: 100 });
   return {
@@ -415,6 +436,7 @@ function publicArtwork(a) {
     claims: a.claims || [],
     history: a.history || [],
     contributions: contributions.map(publicContribution),
+    authenticity: artworkVoteSummary(a),
   };
 }
 
@@ -624,7 +646,7 @@ const server = http.createServer(async (req, res) => {
           limit,
         },
         'application/json; charset=utf-8',
-        { 'Cache-Control': 'public, max-age=15, stale-while-revalidate=60' }
+        { 'Cache-Control': 'no-store' }
       );
     }
 
@@ -705,6 +727,45 @@ const server = http.createServer(async (req, res) => {
       return send(res, 201, { item: publicArtwork(artwork) });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/admin/artwork-review') {
+      const admin = adminRequired(req, res);
+      if (!admin) return;
+      return send(res, 200, { items: store.listReviewCandidates().map(a => ({
+        id: a.id, title: a.title, status: a.status, history: a.history,
+        authenticity: artworkVoteSummary(a),
+        evidence: store.getArtworkVotes(a.id).filter(v => v.choice === 'oppose').map(v => ({
+          reason: v.reason, source: v.source, trusted: trustedReviewer(v), createdAt: v.createdAt
+        }))
+      })) });
+    }
+
+    const artworkVoteMatch = url.pathname.match(/^\/api\/artworks\/([^/]+)\/votes$/);
+    if (req.method === 'POST' && artworkVoteMatch) {
+      const user = authRequired(req, res);
+      if (!user) return;
+      const a = store.getArtworkById(decodeURIComponent(artworkVoteMatch[1]));
+      if (!a || a.status === 'QUARANTINED') return send(res, 404, { error: 'Artwork not found' });
+      if (a.submittedById === user.id) return send(res, 403, { error: 'Authors cannot vote on their own artwork' });
+      if (isLimited(`artwork-vote:${user.id}`, 60, 60 * 60 * 1000)) return send(res, 429, { error: 'Vote rate limit reached' });
+      const b = await readJsonBody(req);
+      const choice = clean(b.choice, 30);
+      const reason = clean(b.reason, 1000);
+      const source = clean(b.source, 500);
+      if (!['support','oppose','insufficient_evidence'].includes(choice)) return send(res, 400, { error: 'Invalid vote' });
+      if (choice === 'oppose' && (!reason || !source)) return send(res, 400, { error: 'Opposition requires a reason and source' });
+      if (!store.insertArtworkVote({ artworkId: a.id, userId: user.id, choice, reason, source, createdAt: new Date().toISOString() })) {
+        return send(res, 409, { error: 'You have already voted on this artwork' });
+      }
+      const summary = artworkVoteSummary(a);
+      const decisive = summary.reviewers.support + summary.reviewers.oppose;
+      if (choice === 'oppose' && trustedReviewer(user) && decisive >= 5 && summary.reviewers.oppose >= 5 && summary.reviewers.oppose / decisive >= 0.7) {
+        store.updateArtworkStatus(a.id, 'QUARANTINED', [...(a.history || []), {
+          event: 'reviewer_quarantine', previousStatus: a.status, at: new Date().toISOString(), reviewers: summary.reviewers
+        }]);
+      }
+      return send(res, 200, { item: publicArtwork(store.getArtworkById(a.id)) });
+    }
+
     const artworkStatusMatch = url.pathname.match(/^\/api\/artworks\/([^/]+)\/status$/);
     if (req.method === 'PATCH' && artworkStatusMatch) {
       const admin = adminRequired(req, res);
@@ -725,7 +786,7 @@ const server = http.createServer(async (req, res) => {
     const artworkMatch = url.pathname.match(/^\/api\/artworks\/([^/]+)$/);
     if (req.method === 'GET' && artworkMatch) {
       const a = store.getArtworkById(decodeURIComponent(artworkMatch[1]));
-      return a ? send(res, 200, publicArtwork(a)) : send(res, 404, { error: 'Artwork not found' });
+      return a && a.status !== 'QUARANTINED' ? send(res, 200, publicArtwork(a)) : send(res, 404, { error: 'Artwork not found' });
     }
 
     if (req.method === 'DELETE' && artworkMatch) {
